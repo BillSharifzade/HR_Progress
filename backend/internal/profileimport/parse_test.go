@@ -293,3 +293,41 @@ func TestParseEmploymentProse(t *testing.T) {
 		t.Errorf("a capitalised list must split into 3, got %d: %#v", len(got), got)
 	}
 }
+
+// The override map is keyed on NormalizedKey(form name). A typo there would
+// silently do nothing, so assert every key is reachable from the exact string
+// the questionnaire actually contains.
+func TestReviewedNameOverridesAreReachable(t *testing.T) {
+	formNames := map[string]string{
+		"Сафозода Сурайё Рустамчон":     "Сафозода Сурайёи Рустамджон",
+		"Начимов Нематулло":             "Наджимов Нематулло Сайфуллоевич",
+		"Собиров Акмал Шокирович":       "Собиров Акмалчон Шокирович",
+		"Убайдулзода Хайрулло Абдурахим": "Убайдулзода Хайрулоджон Абдурахим",
+		"Зарипова Ульвия Хуршедовна":    "Зарипова Бибиулвия Хуршедовна",
+	}
+	if len(reviewedNameOverrides) != len(formNames) {
+		t.Fatalf("override map has %d entries, test covers %d",
+			len(reviewedNameOverrides), len(formNames))
+	}
+	for formName, wantEmployee := range formNames {
+		got, ok := reviewedNameOverrides[NormalizedKey(formName)]
+		if !ok {
+			t.Errorf("no override reachable for %q (key %q)", formName, NormalizedKey(formName))
+			continue
+		}
+		if got != wantEmployee {
+			t.Errorf("%q -> %q, want %q", formName, got, wantEmployee)
+		}
+	}
+
+	// The override must resolve against a real employee record.
+	staff := []Employee{emp("Сафозода Сурайёи Рустамджон"), emp("Давлатзода Хайрулло Лутфулло")}
+	if _, ok := FindByFullName(staff, "Сафозода Сурайёи Рустамджон"); !ok {
+		t.Error("FindByFullName failed on an exact employee name")
+	}
+
+	// The collision the threshold exists to catch must stay unmatched.
+	if _, ok := reviewedNameOverrides[NormalizedKey("Давлатов Лутфулло")]; ok {
+		t.Error("Давлатов Лутфулло must NOT be overridden — different person from Давлатзода")
+	}
+}
