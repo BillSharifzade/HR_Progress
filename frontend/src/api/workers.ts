@@ -4,6 +4,7 @@ import type {
   WorkerSummary,
   WorkerCertification,
   WorkerHistory,
+  WorkerHistoryMeta,
   WorkerLanguage,
   WorkerExperience,
   WorkerSurveyAnswer,
@@ -81,6 +82,23 @@ export async function uploadCertificationFile(
 
 export async function deleteCertificationFile(workerId: string, certId: string): Promise<void> {
   await client.delete(`/workers/${workerId}/certifications/${certId}/file`);
+}
+
+/**
+ * Creates a certificate straight from a dropped file — the record and the
+ * document in one request, so a failed upload cannot leave a titled row behind
+ * with nothing attached to it. The title defaults to the file name server-side.
+ */
+export async function uploadCertification(
+  workerId: string, file: File, title?: string,
+): Promise<WorkerCertification> {
+  const body = new FormData();
+  body.append('file', file);
+  if (title) body.append('title', title);
+  const r = await client.post<WorkerCertification>(
+    `/workers/${workerId}/certifications/upload`, body,
+    { headers: { 'Content-Type': 'multipart/form-data' } });
+  return r.data;
 }
 
 /**
@@ -311,12 +329,28 @@ export interface HistoryPayload {
   event_date: string;
   title: string;
   description?: string | null;
-  meta?: Record<string, unknown> | null;
+  /**
+   * Catalogue ids are resolved to names server-side, so sending an id is enough
+   * — a name sent alongside one is ignored. Names without an id are kept as
+   * typed, which is how a former employer or a dissolved unit is recorded.
+   */
+  meta?: WorkerHistoryMeta | null;
 }
 
 export async function createHistory(workerId: string, payload: HistoryPayload): Promise<WorkerHistory> {
   const r = await client.post<WorkerHistory>(`/workers/${workerId}/history/`, payload);
   return r.data;
+}
+
+export async function updateHistory(
+  workerId: string, entryId: string, payload: HistoryPayload,
+): Promise<WorkerHistory> {
+  const r = await client.patch<WorkerHistory>(`/workers/${workerId}/history/${entryId}`, payload);
+  return r.data;
+}
+
+export async function deleteHistory(workerId: string, entryId: string): Promise<void> {
+  await client.delete(`/workers/${workerId}/history/${entryId}`);
 }
 
 export async function listPositions(): Promise<Position[]> {

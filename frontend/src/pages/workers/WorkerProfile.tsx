@@ -2,26 +2,24 @@ import { useState } from 'react';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 import {
-  Avatar, Button, Card, DatePicker, Drawer, Empty,
-  Form, Input, InputNumber, Popconfirm, Select, Space, Table, Tag, Tabs, Typography,
+  Avatar, Button, Card, DatePicker,
+  Form, Input, InputNumber, Popconfirm, Select, Space, Tag, Tabs, Typography,
   theme as antdTheme,
 } from 'antd';
-import type { ColumnsType } from 'antd/es/table';
 import {
   CheckOutlined, CloseOutlined, EditOutlined,
-  PlusOutlined, SafetyCertificateOutlined, UserOutlined,
+  SafetyCertificateOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
 
 import {
-  getWorker, listHistory, createHistory,
-  updateWorker, activateWorker, deactivateWorker,
+  getWorker, updateWorker, activateWorker, deactivateWorker,
   listSections,
-  type HistoryPayload, type UpdateWorkerPayload,
+  type UpdateWorkerPayload,
 } from '../../api/workers';
 import { listDepartments, listGrades } from '../../api/competency';
-import type { WorkerHistory, UserRole } from '../../types';
+import type { UserRole } from '../../types';
 import { UserRoleLabel } from '../../types';
 import { useAuth } from '../../auth/useAuth';
 import { canEditWorkers } from '../../auth/permissions';
@@ -31,71 +29,19 @@ import { Field } from '../../components/Field';
 import { DigitalProfileCard } from './profile/DigitalProfileCard';
 import { LanguagesCard } from './profile/LanguagesCard';
 import { ExperienceTab } from './profile/ExperienceTab';
+import { HistoryTab } from './profile/HistoryTab';
 import { SurveyTab } from './profile/SurveyTab';
 import { CertificationsTab } from './profile/CertificationsTab';
 
 const GRADE_COLORS: Record<number, string> = {
   1: 'default', 2: 'geekblue', 3: 'cyan', 4: 'green', 5: 'orange',
 };
-const EVENT_OPTIONS = [
-  { value: 'HIRED', label: 'Принят' },
-  { value: 'PROMOTED', label: 'Повышение' },
-  { value: 'TRANSFERRED', label: 'Перевод' },
-  { value: 'EXTERNAL_EXPERIENCE', label: 'Внешний опыт' },
-  { value: 'COMMENT', label: 'Комментарий' },
-  { value: 'OTHER', label: 'Другое' },
-];
-const EVENT_LABEL = Object.fromEntries(EVENT_OPTIONS.map(({ value, label }) => [value, label]));
-
 function tenure(hiredAt: string) {
   const y = dayjs().diff(dayjs(hiredAt), 'year');
   const m = dayjs().diff(dayjs(hiredAt).add(y, 'year'), 'month');
   return [y > 0 && `${y} г.`, m > 0 && `${m} мес.`].filter(Boolean).join(' ') || '< 1 мес.';
 }
 function fmt(d?: string | null) { return d ? dayjs(d).format('DD.MM.YYYY') : '—'; }
-
-// ─── Add history drawer (new entry — stays as drawer) ────────────────────────
-function AddHistoryDrawer({ workerId, onClose }: { workerId: string; onClose: () => void }) {
-  const [form] = Form.useForm();
-  const qc = useQueryClient();
-  const mut = useMutation({
-    mutationFn: (v: HistoryPayload) => createHistory(workerId, v),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['history', workerId] }); onClose(); },
-  });
-  const handleOk = async () => {
-    const v = await form.validateFields();
-    mut.mutate({
-      event_kind: v.event_kind,
-      event_date: (v.event_date as Dayjs).format('YYYY-MM-DD'),
-      title: v.title,
-      description: v.description || null,
-    });
-  };
-  return (
-    <Drawer open title="Добавить запись" onClose={onClose} width={420}
-      footer={
-        <Space style={{ justifyContent: 'flex-end', width: '100%' }}>
-          <Button onClick={onClose}>Отмена</Button>
-          <Button type="primary" onClick={handleOk} loading={mut.isPending}>Добавить</Button>
-        </Space>
-      }>
-      <Form form={form} layout="vertical" initialValues={{ event_kind: 'TRANSFERRED' }}>
-        <Form.Item name="event_kind" label="Тип события" rules={[{ required: true }]}>
-          <Select options={EVENT_OPTIONS} />
-        </Form.Item>
-        <Form.Item name="event_date" label="Дата" rules={[{ required: true }]}>
-          <DatePicker format="DD.MM.YYYY" style={{ width: '100%' }} />
-        </Form.Item>
-        <Form.Item name="title" label="Описание" rules={[{ required: true }]}>
-          <Input.TextArea rows={3} />
-        </Form.Item>
-        <Form.Item name="description" label="Примечание">
-          <Input.TextArea rows={2} />
-        </Form.Item>
-      </Form>
-    </Drawer>
-  );
-}
 
 // ─── Main ────────────────────────────────────────────────────────────────────
 export function WorkerProfile() {
@@ -107,13 +53,9 @@ export function WorkerProfile() {
   const [form] = Form.useForm();
   const [isEditing, setIsEditing] = useState(false);
   const [editDeptId, setEditDeptId] = useState<string | undefined>();
-  const [histDrawer, setHistDrawer] = useState(false);
 
   const { data: worker, isLoading } = useQuery({
     queryKey: ['worker', id], queryFn: () => getWorker(id!), enabled: !!id,
-  });
-  const { data: history = [] } = useQuery({
-    queryKey: ['history', id], queryFn: () => listHistory(id!), enabled: !!id,
   });
   const { data: departments = [] } = useQuery({ queryKey: ['departments'], queryFn: listDepartments });
   const { data: grades = [] } = useQuery({ queryKey: ['grades'], queryFn: listGrades });
@@ -182,16 +124,6 @@ export function WorkerProfile() {
 
   if (isLoading) return <PageSkeleton type="profile" />;
   if (!worker) return null;
-
-  const histColumns: ColumnsType<WorkerHistory> = [
-    { title: 'Дата', dataIndex: 'event_date', key: 'date', width: 100, render: (v) => fmt(v) },
-    { title: 'Тип', dataIndex: 'event_kind', key: 'kind', width: 120, render: (v) => EVENT_LABEL[v] ?? v },
-    { title: 'Компания', key: 'c', width: 150, render: (_, r) => (r.meta as any)?.company_name ?? '—' },
-    { title: 'Дпт', key: 'd', width: 100, render: (_, r) => (r.meta as any)?.department_name ?? '—' },
-    { title: 'Отдел', key: 'e', width: 140, render: (_, r) => (r.meta as any)?.section_name ?? '—' },
-    { title: 'Грейд', key: 'f', width: 140, render: (_, r) => (r.meta as any)?.grade_name ?? '—' },
-    { title: 'Должность / описание', key: 'g', render: (_, r) => (r.meta as any)?.position_name ?? r.title },
-  ];
 
   const subtitle = (
     <Space size={4} split={<span style={{ color: token.colorTextQuaternary }}>·</span>}>
@@ -372,17 +304,7 @@ export function WorkerProfile() {
           {
             key: 'history',
             label: 'История перемещений',
-            children: (
-              <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-                {canEdit && (
-                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                    <Button icon={<PlusOutlined />} onClick={() => setHistDrawer(true)}>Добавить запись</Button>
-                  </div>
-                )}
-                <Table rowKey="id" columns={histColumns} dataSource={history} size="small"
-                  pagination={false} locale={{ emptyText: <Empty description="История пуста" /> }} />
-              </Space>
-            ),
+            children: <HistoryTab workerId={id!} canEdit={canEdit} />,
           },
           {
             key: 'experience',
@@ -400,8 +322,6 @@ export function WorkerProfile() {
             children: <SurveyTab workerId={id!} canEdit={canEdit} />,
           },
         ]} />
-
-        {histDrawer && <AddHistoryDrawer workerId={id!} onClose={() => setHistDrawer(false)} />}
       </Space>
     </Form>
   );
