@@ -2,6 +2,7 @@ package workers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -160,8 +161,8 @@ func (r *Repository) Get(ctx context.Context, id uuid.UUID) (*Worker, error) {
 
 func (r *Repository) ListHistory(ctx context.Context, userID uuid.UUID) ([]History, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, user_id, event_kind::text, event_date, title, description, meta, created_at
-		FROM user_history WHERE user_id = $1 ORDER BY event_date DESC`, userID)
+		SELECT `+historyCols+`
+		FROM user_history WHERE user_id = $1 ORDER BY event_date DESC, created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -178,20 +179,154 @@ func (r *Repository) ListHistory(ctx context.Context, userID uuid.UUID) ([]Histo
 	return out, rows.Err()
 }
 
-func (r *Repository) CreateHistory(ctx context.Context, userID uuid.UUID, req CreateHistoryRequest, createdBy uuid.UUID) (*History, error) {
-	eventDate, err := time.Parse("2006-01-02", req.EventDate)
+const historyCols = `id, user_id, event_kind::text, event_date, title, description, meta, created_at`
+
+func scanHistory(row pgx.Row) (*History, error) {
+	h := &History{}
+	err := row.Scan(&h.ID, &h.UserID, &h.EventKind, &h.EventDate,
+		&h.Title, &h.Description, &h.Meta, &h.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return h, err
+}
+
+func (r *Repository) CreateHistory(ctx context.Context, userID uuid.UUID, req UpsertHistoryRequest, createdBy uuid.UUID) (*History, error) {
+	eventDate, meta, err := r.prepareHistory(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	h := &History{}
-	err = r.pool.QueryRow(ctx, `
+	return scanHistory(r.pool.QueryRow(ctx, `
 		INSERT INTO user_history (user_id, event_kind, event_date, title, description, meta, created_by)
 		VALUES ($1, $2::history_event_kind, $3, $4, $5, $6, $7)
-		RETURNING id, user_id, event_kind::text, event_date, title, description, meta, created_at`,
-		userID, req.EventKind, eventDate, req.Title, req.Description, req.Meta, createdBy,
-	).Scan(&h.ID, &h.UserID, &h.EventKind, &h.EventDate,
-		&h.Title, &h.Description, &h.Meta, &h.CreatedAt)
-	return h, err
+		RETURNING `+historyCols,
+		userID, req.EventKind, eventDate, strings.TrimSpace(req.Title),
+		blankToNil(req.Description), meta, createdBy,
+	))
+}
+
+// UpdateHistory rewrites one entry in place. `created_by` is deliberately left
+// alone: it records who first entered the movement, not who last touched it.
+func (r *Repository) UpdateHistory(ctx context.Context, id, userID uuid.UUID, req UpsertHistoryRequest) (*History, error) {
+	eventDate, meta, err := r.prepareHistory(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return scanHistory(r.pool.QueryRow(ctx, `
+		UPDATE user_history
+		SET event_kind = $3::history_event_kind, event_date = $4, title = $5,
+		    description = $6, meta = $7
+		WHERE id = $1 AND user_id = $2
+		RETURNING `+historyCols,
+		id, userID, req.EventKind, eventDate, strings.TrimSpace(req.Title),
+		blankToNil(req.Description), meta,
+	))
+}
+
+func (r *Repository) DeleteHistory(ctx context.Context, id, userID uuid.UUID) error {
+	tag, err := r.pool.Exec(ctx,
+		`DELETE FROM user_history WHERE id = $1 AND user_id = $2`, id, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// prepareHistory validates the parts of a history request the database cannot
+// check itself: the date format, and the org references inside the snapshot.
+func (r *Repository) prepareHistory(ctx context.Context, req UpsertHistoryRequest) (time.Time, []byte, error) {
+	eventDate, err := time.Parse("2006-01-02", req.EventDate)
+	if err != nil {
+		return time.Time{}, nil, fmt.Errorf("%w: event_date must be YYYY-MM-DD", ErrInvalidInput)
+	}
+	meta, err := r.resolveHistoryMeta(ctx, req.Meta)
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	return eventDate, meta, nil
+}
+
+// resolveHistoryMeta turns the submitted snapshot into the jsonb that gets
+// stored. Where an id points at a live catalogue row, the NAME is taken from
+// that row rather than from the client: the two must not be able to disagree,
+// and the label is what every later reader sees. Names sent without an id are
+// kept as typed — that is how a dissolved department or another group company
+// is recorded.
+func (r *Repository) resolveHistoryMeta(ctx context.Context, m *HistoryMeta) ([]byte, error) {
+	if m == nil {
+		return nil, nil
+	}
+	out := HistoryMeta{
+		CompanyName:    blankToNil(m.CompanyName),
+		DepartmentID:   m.DepartmentID,
+		DepartmentName: blankToNil(m.DepartmentName),
+		SectionID:      m.SectionID,
+		SectionName:    blankToNil(m.SectionName),
+		GradeID:        m.GradeID,
+		GradeName:      blankToNil(m.GradeName),
+		PositionName:   blankToNil(m.PositionName),
+	}
+
+	// A dangling id is dropped rather than rejected whenever a name came with
+	// it: units get merged and dissolved, and an old entry must stay editable
+	// and keep reading the way it did. Only an id with nothing to fall back on
+	// is an error — that is a client bug, not history.
+	resolve := func(id *uuid.UUID, name **string, query, field string) (*uuid.UUID, error) {
+		if id == nil {
+			return nil, nil
+		}
+		var got string
+		switch err := r.pool.QueryRow(ctx, query, *id).Scan(&got); {
+		case errors.Is(err, pgx.ErrNoRows):
+			if *name == nil {
+				return nil, fmt.Errorf("%w: unknown %s", ErrInvalidInput, field)
+			}
+			return nil, nil
+		case err != nil:
+			return nil, err
+		}
+		*name = &got
+		return id, nil
+	}
+
+	var err error
+	if out.DepartmentID, err = resolve(out.DepartmentID, &out.DepartmentName,
+		`SELECT name FROM departments WHERE id = $1`, "department_id"); err != nil {
+		return nil, err
+	}
+	if out.SectionID != nil {
+		var name string
+		var deptID uuid.UUID
+		err := r.pool.QueryRow(ctx, `SELECT name, department_id FROM sections WHERE id = $1`,
+			*out.SectionID).Scan(&name, &deptID)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			if out.SectionName == nil {
+				return nil, fmt.Errorf("%w: unknown section_id", ErrInvalidInput)
+			}
+			out.SectionID = nil
+		case err != nil:
+			return nil, err
+		// A section under a different department would describe a placement
+		// that never existed.
+		case out.DepartmentID != nil && deptID != *out.DepartmentID:
+			return nil, fmt.Errorf("%w: section does not belong to the given department", ErrInvalidInput)
+		default:
+			out.SectionName = &name
+		}
+	}
+	if out.GradeID, err = resolve(out.GradeID, &out.GradeName,
+		`SELECT name FROM grades WHERE id = $1`, "grade_id"); err != nil {
+		return nil, err
+	}
+
+	if out.IsEmpty() {
+		return nil, nil
+	}
+	return json.Marshal(out)
 }
 
 // --- Certifications ---
@@ -257,6 +392,20 @@ func (r *Repository) CreateCertification(ctx context.Context, userID uuid.UUID, 
 		RETURNING `+certificationCols,
 		userID, strings.TrimSpace(req.Title), blankToNil(req.IssuedBy),
 		issuedAt, expiresAt, blankToNil(req.SourceURL),
+	))
+}
+
+// CreateCertificationWithFile records a document and its certificate row in one
+// statement, for the drag-and-drop upload path where the file IS the record.
+func (r *Repository) CreateCertificationWithFile(ctx context.Context, userID uuid.UUID,
+	title, relPath, fileName string, size int64, contentType string) (*Certification, error) {
+
+	return scanCertification(r.pool.QueryRow(ctx, `
+		INSERT INTO user_certifications
+			(user_id, title, file_path, file_name, file_size, content_type, source)
+		VALUES ($1, $2, $3, $4, $5, $6, 'manual')
+		RETURNING `+certificationCols,
+		userID, strings.TrimSpace(title), relPath, fileName, size, contentType,
 	))
 }
 

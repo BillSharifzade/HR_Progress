@@ -152,14 +152,33 @@ export interface WorkerProfileData {
   updated_at?: string;
 }
 
+export type HistoryEventKind =
+  | 'HIRED' | 'PROMOTED' | 'TRANSFERRED' | 'EXTERNAL_EXPERIENCE' | 'COMMENT' | 'OTHER';
+
+/**
+ * Where the person sat after the movement. A snapshot, not a live reference:
+ * ids point at today's org tree when the unit still exists, names are what the
+ * entry renders as and outlive a rename or a dissolved department.
+ */
+export interface WorkerHistoryMeta {
+  company_name?: string | null;
+  department_id?: string | null;
+  department_name?: string | null;
+  section_id?: string | null;
+  section_name?: string | null;
+  grade_id?: string | null;
+  grade_name?: string | null;
+  position_name?: string | null;
+}
+
 export interface WorkerHistory {
   id: string;
   user_id: string;
-  event_kind: string;
+  event_kind: HistoryEventKind | string;
   event_date: string;
   title: string;
   description?: string | null;
-  meta?: Record<string, unknown> | null;
+  meta?: WorkerHistoryMeta | null;
   created_at: string;
 }
 

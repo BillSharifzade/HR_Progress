@@ -48,20 +48,26 @@ func (h *Handler) Mount(r chi.Router, jwt *auth.JWTIssuer) {
 			r.Patch("/", h.update)
 			r.Post("/activate", h.activate)
 			r.Post("/deactivate", h.deactivate)
+			// Reads follow the worker card; every write is HR_ADMIN, the same
+			// rule the digital-profile stores use.
 			r.Route("/certifications", func(r chi.Router) {
 				r.Get("/", h.listCertifications)
-				r.Post("/", h.createCertification)
-				r.Patch("/{cert_id}", h.updateCertification)
-				r.Delete("/{cert_id}", h.deleteCertification)
+				r.With(requireAdmin).Post("/", h.createCertification)
+				// Static segment, so chi matches it ahead of /{cert_id}.
+				r.With(requireAdmin).Post("/upload", h.uploadCertification)
+				r.With(requireAdmin).Patch("/{cert_id}", h.updateCertification)
+				r.With(requireAdmin).Delete("/{cert_id}", h.deleteCertification)
 				// A certificate is either a link or an uploaded document.
-				r.Post("/{cert_id}/file", h.uploadCertificationFile)
+				r.With(requireAdmin).Post("/{cert_id}/file", h.uploadCertificationFile)
 				r.Get("/{cert_id}/file", h.downloadCertificationFile)
-				r.Delete("/{cert_id}/file", h.deleteCertificationFile)
+				r.With(requireAdmin).Delete("/{cert_id}/file", h.deleteCertificationFile)
 			})
 			h.mountProfile(r)
 			r.Route("/history", func(r chi.Router) {
 				r.Get("/", h.listHistory)
-				r.Post("/", h.createHistory)
+				r.With(requireAdmin).Post("/", h.createHistory)
+				r.With(requireAdmin).Patch("/{history_id}", h.updateHistory)
+				r.With(requireAdmin).Delete("/{history_id}", h.deleteHistory)
 			})
 			r.Route("/roles", func(r chi.Router) {
 				r.Get("/", h.listRoles)
@@ -369,21 +375,39 @@ func (h *Handler) createHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, _ := auth.PrincipalFrom(r.Context())
 
-	var req CreateHistoryRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+	var req UpsertHistoryRequest
+	if !h.decodeInto(w, r, &req) {
 		return
 	}
-	if err := h.validate.Struct(req); err != nil {
-		httpx.WriteError(w, http.StatusUnprocessableEntity, "VALIDATION", err.Error())
-		return
-	}
-	h_, err := h.repo.CreateHistory(r.Context(), id, req, actor.UserID)
+	entry, err := h.repo.CreateHistory(r.Context(), id, req, actor.UserID)
+	writeResult(w, http.StatusCreated, entry, err)
+}
+
+func (h *Handler) updateHistory(w http.ResponseWriter, r *http.Request) {
+	worker, entryID, err := scopedIDs(r, "history_id")
 	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+		httpx.WriteError(w, http.StatusBadRequest, "INVALID_ID", "id")
 		return
 	}
-	httpx.WriteJSON(w, http.StatusCreated, h_)
+	var req UpsertHistoryRequest
+	if !h.decodeInto(w, r, &req) {
+		return
+	}
+	entry, err := h.repo.UpdateHistory(r.Context(), entryID, worker, req)
+	writeResult(w, http.StatusOK, entry, err)
+}
+
+func (h *Handler) deleteHistory(w http.ResponseWriter, r *http.Request) {
+	worker, entryID, err := scopedIDs(r, "history_id")
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "INVALID_ID", "id")
+		return
+	}
+	if err := h.repo.DeleteHistory(r.Context(), entryID, worker); err != nil {
+		writeResult(w, http.StatusOK, nil, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) listPositions(w http.ResponseWriter, r *http.Request) {

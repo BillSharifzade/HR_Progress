@@ -706,6 +706,11 @@ func buildHistorySheet(c *buildCtx) (string, int, error) {
 	cols := append(append([]col{}, idCols...), []col{
 		{"Событие", 20, "", "", false},
 		{"Дата", 13, "center", "date", false},
+		{"Компания", 26, "", "", false},
+		{"Департамент", 26, "", "", false},
+		{"Отдел", 26, "", "", false},
+		{"Грейд", 20, "", "", false},
+		{"Должность", 28, "", "", false},
 		{"Заголовок", 44, "", "", true},
 		{"Описание", 60, "", "", true},
 	}...)
@@ -719,9 +724,15 @@ func buildHistorySheet(c *buildCtx) (string, int, error) {
 		w := &c.ds.Workers[i]
 		for _, h := range w.History {
 			eventDate := h.EventDate
+			// The placement is a snapshot taken when the movement was recorded,
+			// so it is read off the entry rather than off the worker's card.
+			m := h.MetaFields()
 			s.addRow(c.bands[i], append(idVals(i+1, w),
 				labelOr(historyKindLabels, h.EventKind),
-				dateVal(&eventDate), text(h.Title), str(h.Description),
+				dateVal(&eventDate),
+				str(m.CompanyName), str(m.DepartmentName), str(m.SectionName),
+				str(m.GradeName), str(m.PositionName),
+				text(h.Title), str(h.Description),
 			)...)
 			n++
 		}

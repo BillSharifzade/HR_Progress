@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -307,6 +309,79 @@ func (h *Handler) updateCertification(w http.ResponseWriter, r *http.Request) {
 	}
 	c, err := h.repo.UpdateCertification(r.Context(), cert, worker, req)
 	writeResult(w, http.StatusOK, c, err)
+}
+
+// uploadCertification is the one-step form: a dropped file becomes a whole
+// certificate record. The two-step create-then-attach pair below still backs
+// the "replace the document on an existing certificate" case, but a plain
+// upload must not be able to leave a titled row behind with no file when the
+// bytes fail to land.
+func (h *Handler) uploadCertification(w http.ResponseWriter, r *http.Request) {
+	id, err := workerID(r)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "INVALID_ID", "worker_id")
+		return
+	}
+	if h.files == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "NO_STORAGE", "file storage is not configured")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, h.maxUploadBytes+(1<<20))
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "BAD_UPLOAD", err.Error())
+		return
+	}
+	defer file.Close()
+
+	relPath, contentType, size, err := h.files.Save(file, header.Filename)
+	switch {
+	case errors.Is(err, ErrUnsupportedType):
+		httpx.WriteError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_TYPE", err.Error())
+		return
+	case errors.Is(err, ErrFileTooLarge):
+		httpx.WriteError(w, http.StatusRequestEntityTooLarge, "TOO_LARGE", "file exceeds the size limit")
+		return
+	case err != nil:
+		httpx.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", err.Error())
+		return
+	}
+
+	c, err := h.repo.CreateCertificationWithFile(r.Context(), id,
+		certTitle(r.FormValue("title"), header.Filename),
+		relPath, header.Filename, size, contentType)
+	if err != nil {
+		// No row took ownership of the bytes, so they are already orphaned.
+		_ = h.files.Remove(relPath)
+		writeResult(w, http.StatusCreated, nil, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, c)
+}
+
+// certTitle picks the display name for an uploaded certificate: whatever the
+// client sent, else the file name with its extension dropped. Falls back to a
+// generic label so the NOT NULL title column always has something readable.
+func certTitle(given, fileName string) string {
+	title := strings.TrimSpace(given)
+	if title == "" {
+		title = strings.TrimSpace(strings.TrimSuffix(fileName, filepath.Ext(fileName)))
+	}
+	if title == "" {
+		title = "Сертификат"
+	}
+	return truncateRunes(title, 300)
+}
+
+// truncateRunes cuts to a rune count, not a byte count — the ceiling mirrors
+// the API's max=300 on title, which validator also counts in runes.
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
 }
 
 func (h *Handler) uploadCertificationFile(w http.ResponseWriter, r *http.Request) {

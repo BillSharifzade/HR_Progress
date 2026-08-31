@@ -63,6 +63,49 @@ type History struct {
 	CreatedAt   time.Time       `json:"created_at"`
 }
 
+// HistoryMeta is the placement a movement entry describes: where the person sat
+// after the event. It is stored in `user_history.meta` as jsonb rather than as
+// columns because it is a SNAPSHOT, not a live reference — a department may
+// later be renamed, merged or dissolved, and the entry must keep reading the
+// way it did on the day it was recorded.
+//
+// Both an id and a name are kept for each catalogue field. The id lets the
+// entry be traced back to today's org tree when the unit still exists; the name
+// is what the UI renders, and survives on its own when it does not. Company and
+// position are names only — neither is a catalogue in this system.
+type HistoryMeta struct {
+	CompanyName    *string    `json:"company_name,omitempty"    validate:"omitempty,max=200"`
+	DepartmentID   *uuid.UUID `json:"department_id,omitempty"`
+	DepartmentName *string    `json:"department_name,omitempty" validate:"omitempty,max=200"`
+	SectionID      *uuid.UUID `json:"section_id,omitempty"`
+	SectionName    *string    `json:"section_name,omitempty"    validate:"omitempty,max=200"`
+	GradeID        *uuid.UUID `json:"grade_id,omitempty"`
+	GradeName      *string    `json:"grade_name,omitempty"      validate:"omitempty,max=200"`
+	PositionName   *string    `json:"position_name,omitempty"   validate:"omitempty,max=200"`
+}
+
+// IsEmpty reports whether nothing at all was filled in, in which case the
+// column is left NULL instead of holding an object of nulls.
+func (m *HistoryMeta) IsEmpty() bool {
+	return m == nil || (m.CompanyName == nil && m.DepartmentID == nil && m.DepartmentName == nil &&
+		m.SectionID == nil && m.SectionName == nil && m.GradeID == nil &&
+		m.GradeName == nil && m.PositionName == nil)
+}
+
+// MetaFields decodes the stored snapshot. Anything unreadable — a hand-edited
+// row, or a shape from before this struct existed — yields the zero value, so
+// callers never have to handle an error for what is display data.
+func (h History) MetaFields() HistoryMeta {
+	var m HistoryMeta
+	if len(h.Meta) == 0 {
+		return m
+	}
+	if err := json.Unmarshal(h.Meta, &m); err != nil {
+		return HistoryMeta{}
+	}
+	return m
+}
+
 // Certification carries a certificate either as a link (SourceURL) or as an
 // uploaded document (FileName/FileSize/ContentType, with the on-disk path kept
 // server-side). Exactly one of the two is set; both may be absent, since a
@@ -102,12 +145,15 @@ type ListFilter struct {
 	IncludeInactive bool
 }
 
-type CreateHistoryRequest struct {
-	EventKind   string          `json:"event_kind"   validate:"required,oneof=HIRED PROMOTED TRANSFERRED EXTERNAL_EXPERIENCE COMMENT OTHER"`
-	EventDate   string          `json:"event_date"   validate:"required"`
-	Title       string          `json:"title"        validate:"required,min=1,max=500"`
-	Description *string         `json:"description"`
-	Meta        json.RawMessage `json:"meta"`
+// UpsertHistoryRequest is the body of both POST and PATCH on a history entry —
+// an edit rewrites the whole record, so there is nothing for a second shape to
+// express.
+type UpsertHistoryRequest struct {
+	EventKind   string       `json:"event_kind"   validate:"required,oneof=HIRED PROMOTED TRANSFERRED EXTERNAL_EXPERIENCE COMMENT OTHER"`
+	EventDate   string       `json:"event_date"   validate:"required"`
+	Title       string       `json:"title"        validate:"required,min=1,max=500"`
+	Description *string      `json:"description"`
+	Meta        *HistoryMeta `json:"meta"`
 }
 
 type UpsertCertificationRequest struct {
