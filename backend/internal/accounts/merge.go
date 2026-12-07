@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"hrprogress/internal/experience"
 )
 
 // Merger finds duplicate cards and merges each into its 1F card.
@@ -256,6 +258,13 @@ func merge(ctx context.Context, tx pgx.Tx, refs []userRef, p Pair) (*Result, err
 			}
 		} else if kept > 0 {
 			res.Kept[r.key()] += kept
+		}
+	}
+
+	// The merged card's work history joins the keeper's: keep it newest first.
+	if res.Moved[refLabels["user_work_experience.user_id"]] > 0 {
+		if err := experience.Resort(ctx, tx, keep, false); err != nil {
+			return nil, err
 		}
 	}
 

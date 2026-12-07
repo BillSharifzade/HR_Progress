@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"hrprogress/internal/experience"
 )
 
 // FormKey identifies this questionnaire in user_survey_answers.
@@ -636,14 +638,14 @@ func writeExperienceOnly(ctx context.Context, tx pgx.Tx, row Row, userID uuid.UU
 
 // replaceFormExperience replaces this importer's own work-experience rows —
 // unless HR has touched the person's experience since: added a row by hand
-// or edited an imported one. Then everything is left as HR made it.
+// or edited an imported one (an edit marks the row 'manual'). Then
+// everything is left as HR made it. The rows are stored newest first.
 func replaceFormExperience(ctx context.Context, tx pgx.Tx, answer string, userID uuid.UUID, out *RowOutcome) error {
 	var touched bool
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
 		  SELECT 1 FROM user_work_experience
-		   WHERE user_id = $1
-		     AND (source <> $2 OR updated_at > created_at + interval '1 second'))`,
+		   WHERE user_id = $1 AND source <> $2)`,
 		userID, SourceForm).Scan(&touched); err != nil {
 		return fmt.Errorf("check employment edits: %w", err)
 	}
@@ -656,7 +658,14 @@ func replaceFormExperience(ctx context.Context, tx pgx.Tx, answer string, userID
 		userID, SourceForm); err != nil {
 		return fmt.Errorf("clear employment: %w", err)
 	}
-	for i, e := range ParseEmployment(answer) {
+	parsed := ParseEmployment(answer)
+	entries := make([]experience.Entry, len(parsed))
+	for i, e := range parsed {
+		entries[i] = experience.Entry{Company: e.Company, Position: e.Position,
+			Description: e.Description, StartedOn: e.StartedOn, EndedOn: e.EndedOn}
+	}
+	for i, idx := range experience.Order(entries, true, time.Now()).Order {
+		e := parsed[idx]
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO user_work_experience
 				(user_id, company, position, started_on, ended_on, description, sort_order, raw_text, source)
