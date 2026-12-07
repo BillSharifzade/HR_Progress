@@ -51,6 +51,16 @@ export interface Worker {
   hired_at?: string | null;
   hobbies?: string | null;
   is_active: boolean;
+  /** When and how the card was switched off: by HR ('manual') or because the
+   *  person is no longer in 1F ('onef'). History is kept either way. */
+  deactivated_at?: string | null;
+  deactivation_source?: 'manual' | 'onef' | null;
+  /** Set when an assessment campaign with results for this person is published. */
+  last_assessment_at?: string | null;
+  last_assessment_status?: string | null;
+  /** Heads of the worker's section / department (FR-TP10), comma-joined. */
+  section_head_names?: string | null;
+  dept_head_names?: string | null;
   roles: string[];
 }
 
@@ -169,6 +179,24 @@ export interface WorkerHistoryMeta {
   grade_id?: string | null;
   grade_name?: string | null;
   position_name?: string | null;
+  /** How exactly event_date is known. The ЦПС records some moves only to the
+   *  year ("2018") or month; event_date is then the first day of it. Absent
+   *  means a day. */
+  date_precision?: 'day' | 'month' | 'year' | null;
+}
+
+/** The approved ЦПС blocks (GET /workers/{id}/cps). Read-only: the approved
+ *  file is the master, cmd/cpsimport the only writer. Each text holds one
+ *  item per line. */
+export interface WorkerCPSProfile {
+  user_id: string;
+  strengths: string | null;
+  weaknesses: string | null;
+  artifacts: string | null;
+  development_notes: string | null;
+  approved_on: string; // YYYY-MM-DD
+  source_file: string;
+  imported_at: string;
 }
 
 export interface WorkerHistory {
@@ -179,6 +207,10 @@ export interface WorkerHistory {
   title: string;
   description?: string | null;
   meta?: WorkerHistoryMeta | null;
+  /** manual — entered by HR; onef — recorded by the 1F sync; card — recorded
+   *  when the worker's card was edited; cps — imported from the ЦПС; merge —
+   *  a duplicate card was merged into this one. */
+  source?: 'manual' | 'onef' | 'card' | 'cps' | 'merge' | string;
   created_at: string;
 }
 
@@ -282,13 +314,18 @@ export interface AssessmentScore {
   period_id: string;
   employee_id: string;
   competency_id: string;
-  assessor_role: AssessorRole;
+  /** ASSESSOR rows are individual assessors' marks; the others are the four
+   *  МК columns (HRA = «Ассессор» entered by HR). */
+  assessor_role: AssessorRole | 'ASSESSOR';
   score: number | null;
   feedback?: string | null;
   auto_interpretation?: string | null;
   assessed_by?: string | null;
   assessed_at?: string | null;
   updated_at: string;
+  /** Whose mark it is (for HR typing in an offline assessment: HR itself). */
+  user_id?: string | null;
+  assessor_name?: string | null;
 }
 
 export type CampaignStatus =
@@ -506,6 +543,7 @@ export interface MyAssessmentPeriod {
   period_start: string;
   period_end: string;
   is_active: boolean;
+  status: CampaignStatus;
   roles: ParticipantRole[];
   department?: string | null;
   department_id?: string | null;
@@ -525,4 +563,115 @@ export interface PeriodWithScores {
   scores: AssessmentScore[];
   criteria?: Criterion[];
   assessees?: Assessee[];
+}
+
+// ── Assessment flow (worklist, results, matrix marks, to-do) ────────────────
+
+/** Voice keys: 'HRA' is the assessor group as one voice («Ассессор»). */
+export type VoiceRole = 'HRA' | 'HEAD' | 'DEPT_HEAD' | 'DCR_HEAD';
+
+export interface WorkEmployee {
+  id: string;
+  full_name: string;
+  grade_id?: string | null;
+  grade_name?: string | null;
+  grade_level?: number | null;
+  department_id?: string | null;
+  department_name?: string | null;
+  section_id?: string | null;
+}
+
+export interface PeriodCompetency {
+  competency_id: string;
+  name: string;
+  kind: string;
+  code: string;
+  min_score?: number | null;
+}
+
+export interface RequirementLite {
+  department_id: string;
+  grade_level: number;
+  competency_id: string;
+  required_min: number | null;
+  is_key: boolean;
+}
+
+export interface Worklist {
+  period: AssessmentPeriod;
+  roles: ParticipantRole[];
+  by_role: Partial<Record<ParticipantRole, WorkEmployee[]>>;
+  competencies: PeriodCompetency[];
+  requirements: RequirementLite[];
+  accepts_marks: boolean;
+}
+
+export interface PeriodResultCell {
+  competency_id: string;
+  mark: number | null;
+  final: boolean;
+  voices: Partial<Record<VoiceRole, number>>;
+  assessors_scored: number;
+  assessors_required: number;
+  divergent: boolean;
+  required_min: number | null;
+  is_key: boolean;
+}
+
+export interface PeriodResults {
+  period: AssessmentPeriod;
+  competencies: PeriodCompetency[];
+  rows: { employee: WorkEmployee; cells: PeriodResultCell[] }[];
+  cells_total: number;
+  cells_final: number;
+}
+
+export interface WorkerResult {
+  period_id: string;
+  period_title: string;
+  status: CampaignStatus;
+  period_start: string;
+  period_end: string;
+  published_at?: string | null;
+  competency_id: string;
+  competency_name: string;
+  kind: string;
+  mark: number;
+  voices: Partial<Record<VoiceRole, number>>;
+  divergent: boolean;
+  required_min: number | null;
+  is_key: boolean;
+  gap: number | null;
+}
+
+export interface DeptMark {
+  mark: number;
+  divergent: boolean;
+  period_id: string;
+  period_title: string;
+  status: CampaignStatus;
+  period_end: string;
+}
+
+export interface DeptMarksRow {
+  employee_id: string;
+  full_name: string;
+  grade_level?: number | null;
+  grade_name?: string | null;
+  section_name?: string | null;
+  marks: Record<string, DeptMark>;
+}
+
+export interface AssessmentTodo {
+  pending_cells: number;
+  pending_periods: number;
+  periods: {
+    period_id: string;
+    title: string;
+    status: CampaignStatus;
+    period_end: string;
+    pending_employees: number;
+    pending_cells: number;
+    total_cells: number;
+  }[];
 }

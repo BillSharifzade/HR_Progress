@@ -262,7 +262,11 @@ type GroupJournalEntry struct {
 }
 
 type Score struct {
-	ID                 uuid.UUID  `json:"id"`
+	ID uuid.UUID `json:"id"`
+	// UserID is whose mark this is (for HR entering an offline assessment, HR
+	// itself); AssessorName is that person's name — set by ListScores only.
+	UserID             *uuid.UUID `json:"user_id,omitempty"`
+	AssessorName       *string    `json:"assessor_name,omitempty"`
 	PeriodID           uuid.UUID  `json:"period_id"`
 	EmployeeID         uuid.UUID  `json:"employee_id"`
 	CompetencyID       uuid.UUID  `json:"competency_id"`
@@ -325,6 +329,7 @@ type MyPeriod struct {
 	PeriodStart  time.Time  `json:"period_start"`
 	PeriodEnd    time.Time  `json:"period_end"`
 	IsActive     bool       `json:"is_active"`
+	Status       string     `json:"status"`
 	Roles        []string   `json:"roles"`
 	Department   *string    `json:"department,omitempty"`
 	DepartmentID *uuid.UUID `json:"department_id,omitempty"`
@@ -391,4 +396,133 @@ type UpdateCompetencyRequest struct {
 
 type ReorderCompetenciesRequest struct {
 	IDs []string `json:"ids" validate:"required,min=1"`
+}
+
+// ── Assessment flow views (flow.go) ─────────────────────────────────────────
+
+// WorkEmployee is a person being assessed, as the scoring and results screens
+// need them.
+type WorkEmployee struct {
+	ID             uuid.UUID  `json:"id"`
+	FullName       string     `json:"full_name"`
+	GradeID        *uuid.UUID `json:"grade_id,omitempty"`
+	GradeName      *string    `json:"grade_name,omitempty"`
+	GradeLevel     *int       `json:"grade_level,omitempty"`
+	DepartmentID   *uuid.UUID `json:"department_id,omitempty"`
+	DepartmentName *string    `json:"department_name,omitempty"`
+	SectionID      *uuid.UUID `json:"section_id,omitempty"`
+}
+
+// PeriodCompetency is one competency a campaign assesses.
+type PeriodCompetency struct {
+	CompetencyID uuid.UUID `json:"competency_id"`
+	Name         string    `json:"name"`
+	Kind         string    `json:"kind"`
+	Code         string    `json:"code"`
+	MinScore     *int      `json:"min_score,omitempty"`
+}
+
+// RequirementLite is a matrix requirement for the «Мин.» column.
+type RequirementLite struct {
+	DepartmentID uuid.UUID `json:"department_id"`
+	GradeLevel   int       `json:"grade_level"`
+	CompetencyID uuid.UUID `json:"competency_id"`
+	RequiredMin  *int      `json:"required_min"`
+	IsKey        bool      `json:"is_key"`
+}
+
+// WorklistView: GET /me/assessment-periods/{id}/worklist.
+type WorklistView struct {
+	Period       Period                    `json:"period"`
+	Roles        []string                  `json:"roles"`
+	ByRole       map[string][]WorkEmployee `json:"by_role"`
+	Competencies []PeriodCompetency        `json:"competencies"`
+	Requirements []RequirementLite         `json:"requirements"`
+	AcceptsMarks bool                      `json:"accepts_marks"`
+}
+
+// PeriodResultCell is one assessee × criterion of the campaign results.
+type PeriodResultCell struct {
+	CompetencyID      uuid.UUID          `json:"competency_id"`
+	Mark              *float64           `json:"mark"`
+	Final             bool               `json:"final"`
+	Voices            map[string]float64 `json:"voices"`
+	AssessorsScored   int                `json:"assessors_scored"`
+	AssessorsRequired int                `json:"assessors_required"`
+	Divergent         bool               `json:"divergent"`
+	RequiredMin       *int               `json:"required_min"`
+	IsKey             bool               `json:"is_key"`
+}
+
+type PeriodResultRow struct {
+	Employee WorkEmployee       `json:"employee"`
+	Cells    []PeriodResultCell `json:"cells"`
+}
+
+// PeriodResultsView: GET /assessment-periods/{id}/results.
+type PeriodResultsView struct {
+	Period       Period             `json:"period"`
+	Competencies []PeriodCompetency `json:"competencies"`
+	Rows         []PeriodResultRow  `json:"rows"`
+	CellsTotal   int                `json:"cells_total"`
+	CellsFinal   int                `json:"cells_final"`
+}
+
+// WorkerResult is one matrix mark of a worker: GET /assessment-results/workers/{id}.
+type WorkerResult struct {
+	PeriodID       uuid.UUID          `json:"period_id"`
+	PeriodTitle    string             `json:"period_title"`
+	Status         string             `json:"status"`
+	PeriodStart    time.Time          `json:"period_start"`
+	PeriodEnd      time.Time          `json:"period_end"`
+	PublishedAt    *time.Time         `json:"published_at,omitempty"`
+	CompetencyID   uuid.UUID          `json:"competency_id"`
+	CompetencyName string             `json:"competency_name"`
+	Kind           string             `json:"kind"`
+	Mark           float64            `json:"mark"`
+	Voices         map[string]float64 `json:"voices"`
+	Divergent      bool               `json:"divergent"`
+	RequiredMin    *int               `json:"required_min"`
+	IsKey          bool               `json:"is_key"`
+	// Gap = mark − required minimum for the worker's current department and
+	// grade; negative is a development zone.
+	Gap *float64 `json:"gap"`
+}
+
+// DeptMark is the latest matrix mark of one employee in one competency.
+type DeptMark struct {
+	Mark        float64   `json:"mark"`
+	Divergent   bool      `json:"divergent"`
+	PeriodID    uuid.UUID `json:"period_id"`
+	PeriodTitle string    `json:"period_title"`
+	Status      string    `json:"status"`
+	PeriodEnd   time.Time `json:"period_end"`
+}
+
+// DeptMarksRow: GET /departments/{id}/marks.
+type DeptMarksRow struct {
+	EmployeeID  uuid.UUID           `json:"employee_id"`
+	FullName    string              `json:"full_name"`
+	GradeLevel  *int                `json:"grade_level,omitempty"`
+	GradeName   *string             `json:"grade_name,omitempty"`
+	SectionName *string             `json:"section_name,omitempty"`
+	Marks       map[string]DeptMark `json:"marks"` // keyed by competency id
+}
+
+// TodoPeriod is the unscored work of one campaign.
+type TodoPeriod struct {
+	PeriodID         uuid.UUID `json:"period_id"`
+	Title            string    `json:"title"`
+	Status           string    `json:"status"`
+	PeriodEnd        time.Time `json:"period_end"`
+	PendingEmployees int       `json:"pending_employees"`
+	PendingCells     int       `json:"pending_cells"`
+	TotalCells       int       `json:"total_cells"`
+}
+
+// Todo: GET /me/assessment-todo.
+type Todo struct {
+	PendingCells   int          `json:"pending_cells"`
+	PendingPeriods int          `json:"pending_periods"`
+	Periods        []TodoPeriod `json:"periods"`
 }

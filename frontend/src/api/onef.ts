@@ -4,6 +4,24 @@ export interface OneFStatus {
   configured: boolean;
 }
 
+export interface OneFIssue {
+  one_f_user_id: number;
+  full_name: string;
+  kind:
+    | 'failed'
+    | 'email_conflict'
+    | 'email_invalid'
+    | 'missing_department'
+    | 'deactivated'
+    | 'reactivated'
+    | 'deactivation_guard'
+    | 'merged'
+    | 'duplicate_suspect'
+    | string;
+  severity: 'error' | 'warning' | 'info';
+  message: string;
+}
+
 export interface OneFSyncResult {
   run_id: string;
   status: 'running' | 'success' | 'failed';
@@ -11,6 +29,9 @@ export interface OneFSyncResult {
   created_count: number;
   updated_count: number;
   skipped_count: number;
+  deactivated_count: number;
+  reactivated_count: number;
+  issues: OneFIssue[];
   duration_ms: number;
   error?: string;
 }
@@ -26,6 +47,9 @@ export interface OneFSyncRun {
   created_count: number;
   updated_count: number;
   skipped_count: number;
+  deactivated_count: number;
+  reactivated_count: number;
+  issues: OneFIssue[];
   error_message?: string | null;
   duration_ms?: number | null;
 }

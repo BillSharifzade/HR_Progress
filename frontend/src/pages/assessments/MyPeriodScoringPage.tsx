@@ -4,18 +4,16 @@ import {
   Typography, message, theme,
 } from 'antd';
 import { ArrowLeftOutlined, SaveOutlined, StarFilled, CommentOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
 import { formatPeriodRange } from '../../utils/period';
 
 import { PageHeader } from '../../components/PageHeader';
 import { PageSkeleton } from '../../components/PageSkeleton';
-import {
-  listMyAssessmentPeriods, listEmployees, listRequirements, listMyScoresIn, upsertScore,
-} from '../../api/competency';
+import { getMyWorklist, listMyScoresIn, upsertScoresBulk } from '../../api/competency';
 import { CommentModal } from '../competency/CommentModal';
-import type { Employee, ParticipantRole } from '../../types';
-import { ParticipantRoleLabel } from '../../types';
+import type { ParticipantRole, WorkEmployee } from '../../types';
+import { CampaignStatusLabel, ParticipantRoleLabel } from '../../types';
 import { useAuth } from '../../auth/useAuth';
 import { criticalPurple } from '../../theme';
 import { useThemeMode } from '../../theme/ThemeContext';
@@ -30,6 +28,19 @@ const ROLE_COLOR: Record<ParticipantRole, string> = {
   ASSESSOR:  'green',
 };
 
+const ROLE_EMPTY: Record<ParticipantRole, string> = {
+  ASSESSOR:  'Вам не назначены сотрудники для оценки',
+  HEAD:      'В этой кампании нет сотрудников вашего отдела',
+  DEPT_HEAD: 'В этой кампании нет сотрудников вашего департамента',
+  DCR_HEAD:  'В кампании нет участников',
+  HRA:       'Список пуст',
+};
+
+/**
+ * «Оценка сотрудников» for one campaign: the evaluator's work queue. Who is
+ * listed under each role, and on which competencies, comes from the server
+ * (worklist) — the same rules it applies when a mark is saved.
+ */
 export function MyPeriodScoringPage() {
   const { periodId } = useParams<{ periodId: string }>();
   const navigate = useNavigate();
@@ -37,30 +48,16 @@ export function MyPeriodScoringPage() {
   const [msg, ctx] = message.useMessage();
   const { token } = theme.useToken();
   const { mode } = useThemeMode();
+  const qc = useQueryClient();
 
-  // Period meta (from /me/assessment-periods/)
-  const { data: myPeriods = [], isLoading: loadingPeriods } = useQuery({
-    queryKey: ['my-assessment-periods'],
-    queryFn: listMyAssessmentPeriods,
+  const { data: worklist, isLoading: loadingWorklist, error: worklistError } = useQuery({
+    queryKey: ['worklist', periodId],
+    queryFn: () => getMyWorklist(periodId!),
+    enabled: !!periodId,
+    retry: false,
   });
-  const period = useMemo(
-    () => myPeriods.find(p => p.period_id === periodId) ?? null,
-    [myPeriods, periodId],
-  );
-
-  const deptId = period?.department_id ?? null;
-
-  const { data: employees = [], isLoading: loadingEmps } = useQuery({
-    queryKey: ['period-employees', deptId],
-    queryFn: () => listEmployees(deptId!),
-    enabled: !!deptId,
-  });
-
-  const { data: requirements = [], isLoading: loadingReqs } = useQuery({
-    queryKey: ['period-requirements', deptId],
-    queryFn: () => listRequirements(deptId!),
-    enabled: !!deptId,
-  });
+  const period = worklist?.period ?? null;
+  const readOnly = worklist ? !worklist.accepts_marks : false;
 
   const { data: myScores = [], isLoading: loadingScores, refetch: refetchScores } = useQuery({
     queryKey: ['my-scores', periodId],
@@ -68,23 +65,17 @@ export function MyPeriodScoringPage() {
     enabled: !!periodId,
   });
 
-  const myRoles = period?.roles ?? [];
+  const myRoles = useMemo(() => worklist?.roles ?? [], [worklist]);
   const [activeRole, setActiveRole] = useState<ParticipantRole | null>(null);
   useEffect(() => {
     if (!activeRole && myRoles.length > 0) setActiveRole(myRoles[0]);
   }, [myRoles, activeRole]);
 
-  // Worker filtering by role. A user never scores themselves.
-  const visibleWorkers = useMemo<Employee[]>(() => {
-    if (!activeRole) return [];
-    const notSelf = (e: Employee) => e.id !== user?.id;
-    if (activeRole === 'HEAD') {
-      const sec = user?.scope_section_ids?.[0] ?? user?.section_id;
-      if (!sec) return [];
-      return employees.filter(e => e.section_id === sec && notSelf(e));
-    }
-    return employees.filter(notSelf);
-  }, [activeRole, employees, user]);
+  // Whom this role evaluates — decided by the server. Nobody scores themselves.
+  const visibleWorkers = useMemo<WorkEmployee[]>(
+    () => (activeRole ? worklist?.by_role[activeRole] ?? [] : []),
+    [activeRole, worklist],
+  );
 
   const [search, setSearch] = useState('');
   const filteredWorkers = useMemo(
@@ -102,33 +93,27 @@ export function MyPeriodScoringPage() {
 
   const selectedWorker = filteredWorkers.find(w => w.id === selectedWorkerId) ?? null;
 
-  // Competencies (deduped from requirements) + requirement lookup
-  const competencyRows = useMemo(() => {
-    const seen = new Set<string>();
-    const out: { competency_id: string; competency_name: string; kind: string }[] = [];
-    for (const r of requirements) {
-      if (seen.has(r.competency_id)) continue;
-      seen.add(r.competency_id);
-      out.push({
-        competency_id:   r.competency_id,
-        competency_name: r.competency_name,
-        kind:            r.competency_kind,
-      });
-    }
-    out.sort((a, b) => {
-      if (a.kind !== b.kind) return a.kind.localeCompare(b.kind);
-      return a.competency_name.localeCompare(b.competency_name, 'ru');
-    });
-    return out;
-  }, [requirements]);
+  // The campaign's criteria (or, for a campaign without criteria, its
+  // department's matrix competencies), in campaign order.
+  const competencyRows = useMemo(
+    () => (worklist?.competencies ?? []).map(c => ({
+      competency_id: c.competency_id,
+      competency_name: c.name,
+      kind: c.kind,
+      min_score: c.min_score ?? null,
+    })),
+    [worklist],
+  );
 
+  // Matrix requirement per department × grade × competency: a campaign may
+  // span several departments.
   const reqLookup = useMemo(() => {
-    const m: Record<string, Record<number, { required_min: number | null; is_key: boolean }>> = {};
-    for (const r of requirements) {
-      (m[r.competency_id] ??= {})[r.grade_level] = { required_min: r.required_min, is_key: r.is_key };
+    const m = new Map<string, { required_min: number | null; is_key: boolean }>();
+    for (const r of worklist?.requirements ?? []) {
+      m.set(`${r.department_id}:${r.grade_level}:${r.competency_id}`, { required_min: r.required_min, is_key: r.is_key });
     }
     return m;
-  }, [requirements]);
+  }, [worklist]);
 
   // Pending edits: { `${worker_id}:${competency_id}:${role}`: value }
   const [draft, setDraft] = useState<Record<string, number | null>>({});
@@ -168,48 +153,56 @@ export function MyPeriodScoringPage() {
   const pendingCount = new Set([...dirtyKeys, ...Object.keys(draftText)]).size;
   const [saving, setSaving] = useState(false);
 
+  const existingScore = (wid: string, cid: string, role: string) =>
+    myScores.find(s => s.employee_id === wid && s.competency_id === cid && s.assessor_role === role);
+
   const handleSave = async () => {
     if (!periodId) return;
     // Union of keys that changed score or comment text.
     const keys = [...new Set<string>([...dirtyKeys, ...Object.keys(draftText)])];
     if (keys.length === 0) return;
     setSaving(true);
-
-    // Each cell is its own request, so a failure part-way through leaves the
-    // earlier ones committed. Keep going, drop only the drafts that actually
-    // persisted, and report the server's reason rather than a bare "failed" —
-    // otherwise a rejected cell silently looks like the whole save died.
-    const saved = new Set<string>();
-    let failure = '';
-    for (const k of keys) {
+    // One request, all or nothing: the server checks every mark before it
+    // writes any. A cell whose mark changed keeps its saved comment, and one
+    // whose comment changed keeps its saved mark.
+    const payload = keys.map(k => {
       const [wid, cid, role] = k.split(':');
-      const scoreVal = k in draft
-        ? draft[k]
-        : myScores.find(s => s.employee_id === wid && s.competency_id === cid && s.assessor_role === role)?.score ?? null;
-      try {
-        await upsertScore(periodId, {
-          employee_id: wid, competency_id: cid, assessor_role: role,
-          score: scoreVal, feedback: draftText[k] ?? null,
-        });
-        saved.add(k);
-      } catch (e: any) {
-        failure ||= e?.response?.data?.error?.message ?? 'неизвестная ошибка';
-      }
-    }
-
-    const keepUnsaved = (d: Record<string, any>) =>
-      Object.fromEntries(Object.entries(d).filter(([k]) => !saved.has(k)));
-    setDraft(keepUnsaved);
-    setDraftText(keepUnsaved);
-    await refetchScores();
-    setSaving(false);
-
-    if (failure) {
-      msg.error(`Сохранено ${saved.size} из ${keys.length}. Ошибка: ${failure}`);
-    } else {
-      msg.success('Сохранено');
+      const prev = existingScore(wid, cid, role);
+      return {
+        employee_id: wid,
+        competency_id: cid,
+        assessor_role: role,
+        score: k in draft ? draft[k] : prev?.score ?? null,
+        feedback: k in draftText ? draftText[k] : prev?.feedback ?? null,
+      };
+    });
+    try {
+      await upsertScoresBulk(periodId, payload);
+      setDraft({});
+      setDraftText({});
+      await refetchScores();
+      qc.invalidateQueries({ queryKey: ['assessment-todo'] });
+      msg.success(`Сохранено: ${keys.length}`);
+    } catch (e: any) {
+      msg.error(`Не сохранено. ${e?.response?.data?.error?.message ?? 'Неизвестная ошибка'}`);
+    } finally {
+      setSaving(false);
     }
   };
+
+  // Progress of the active role: cells with a saved mark.
+  const progress = useMemo(() => {
+    if (!activeRole) return { done: 0, total: 0 };
+    const total = visibleWorkers.length * competencyRows.length;
+    let done = 0;
+    for (const w of visibleWorkers) {
+      for (const c of competencyRows) {
+        if (existingScore(w.id, c.competency_id, activeRole)?.score != null) done++;
+      }
+    }
+    return { done, total };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRole, visibleWorkers, competencyRows, myScores]);
 
   const workerIdx = selectedWorker
     ? filteredWorkers.findIndex(w => w.id === selectedWorker.id)
@@ -224,11 +217,11 @@ export function MyPeriodScoringPage() {
     if (hasNextWorker) setSelectedWorkerId(filteredWorkers[workerIdx + 1].id);
   };
 
-  if (loadingPeriods) return <PageSkeleton type="profile" />;
-  if (!period) {
+  if (loadingWorklist) return <PageSkeleton type="profile" />;
+  if (!period || worklistError) {
     return (
       <Card>
-        <Empty description="Период не найден или вы не назначены оценщиком" />
+        <Empty description="Кампания не найдена или вы не участвуете в её оценке" />
         <div style={{ textAlign: 'center', marginTop: 16 }}>
           <Button onClick={() => navigate('/assessments')}>Назад к списку</Button>
         </div>
@@ -236,7 +229,7 @@ export function MyPeriodScoringPage() {
     );
   }
 
-  const dataReady = !loadingEmps && !loadingReqs && !loadingScores;
+  const dataReady = !loadingScores;
 
   return (
     <>
@@ -248,12 +241,7 @@ export function MyPeriodScoringPage() {
             <Text type="secondary" style={{ fontSize: 12 }}>
               {formatPeriodRange(period.period_start, period.period_end)}
             </Text>
-            {period.department && (
-              <Tag color="default" style={{ marginInlineStart: 8 }}>{period.department}</Tag>
-            )}
-            <Tag color={period.is_active ? 'green' : 'default'}>
-              {period.is_active ? 'Активен' : 'Завершён'}
-            </Tag>
+            <Tag color={readOnly ? 'default' : 'green'}>{CampaignStatusLabel[period.status]}</Tag>
           </Space>
         }
         extra={
@@ -264,7 +252,14 @@ export function MyPeriodScoringPage() {
       />
 
       {myRoles.length === 0 && (
-        <Alert type="warning" message="У вас нет ролей в этом периоде" />
+        <Alert type="warning" message="У вас нет ролей в этой кампании" />
+      )}
+      {readOnly && (
+        <Alert
+          type="info" showIcon style={{ marginBottom: 16 }}
+          message="Кампания закрыта для оценок"
+          description="Результаты подтверждены или опубликованы — оценки можно только просматривать."
+        />
       )}
 
       {myRoles.length > 0 && (
@@ -276,6 +271,9 @@ export function MyPeriodScoringPage() {
             label: (
               <Space size={4}>
                 <Tag color={ROLE_COLOR[role]}>{ParticipantRoleLabel[role]}</Tag>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  {(worklist?.by_role[role] ?? []).length}
+                </Text>
               </Space>
             ),
             children: dataReady ? (
@@ -298,11 +296,7 @@ export function MyPeriodScoringPage() {
                   {filteredWorkers.length === 0 ? (
                     <Empty
                       style={{ margin: 24 }}
-                      description={
-                        role === 'HEAD'
-                          ? 'В вашем отделе нет активных сотрудников'
-                          : 'Список пуст'
-                      }
+                      description={search ? 'Никого не найдено' : ROLE_EMPTY[role]}
                     />
                   ) : (
                     <List
@@ -323,9 +317,9 @@ export function MyPeriodScoringPage() {
                           >
                             <div style={{ width: '100%' }}>
                               <div style={{ fontWeight: sel ? 600 : 400, fontSize: 13 }}>{w.full_name}</div>
-                              {w.grade_name && (
-                                <Text type="secondary" style={{ fontSize: 11 }}>{w.grade_name}</Text>
-                              )}
+                              <Text type="secondary" style={{ fontSize: 11 }}>
+                                {[w.grade_name, w.department_name].filter(Boolean).join(' · ')}
+                              </Text>
                             </div>
                           </List.Item>
                         );
@@ -335,42 +329,49 @@ export function MyPeriodScoringPage() {
                 </Card>
 
                 {/* Score grid for selected worker */}
-                <Card
-                  size="small"
-                  style={{ flex: 1 }}
-                  title={selectedWorker ? (
-                    <Space>
-                      <Text strong>{selectedWorker.full_name}</Text>
-                      {selectedWorker.grade_name && (
-                        <Tag>{selectedWorker.grade_name}</Tag>
-                      )}
-                    </Space>
-                  ) : 'Выберите сотрудника'}
-                  extra={selectedWorker && (
-                    <Space>
-                      <Button
-                        type="primary"
-                        size="small"
-                        icon={<SaveOutlined />}
-                        loading={saving}
-                        disabled={pendingCount === 0}
-                        onClick={handleSave}
-                      >
-                        Сохранить ({pendingCount})
-                      </Button>
-                      <Button size="small" onClick={goPrevWorker} disabled={!hasPrevWorker}>
-                        ← Предыдущий
-                      </Button>
-                      <Button size="small" onClick={goNextWorker} disabled={!hasNextWorker}>
-                        Следующий →
-                      </Button>
-                    </Space>
+                {/* minWidth 0 lets the card shrink inside the flex row; the
+                    toolbar wraps instead of pushing the buttons out of it. */}
+                <Card size="small" style={{ flex: 1, minWidth: 0 }}>
+                  {selectedWorker && (
+                    <div
+                      style={{
+                        display: 'flex', flexWrap: 'wrap', alignItems: 'center',
+                        justifyContent: 'space-between', gap: 8, marginBottom: 12,
+                      }}
+                    >
+                      <Space size={8} style={{ minWidth: 0 }}>
+                        <Text strong ellipsis style={{ maxWidth: 380 }}>{selectedWorker.full_name}</Text>
+                        {selectedWorker.grade_name && (
+                          <Tag style={{ marginInlineEnd: 0 }}>{selectedWorker.grade_name}</Tag>
+                        )}
+                      </Space>
+                      <Space size={8} wrap>
+                        <Text type="secondary" style={{ fontSize: 12 }}>
+                          Оценено {progress.done} из {progress.total}
+                        </Text>
+                        <Button
+                          type="primary"
+                          size="small"
+                          icon={<SaveOutlined />}
+                          loading={saving}
+                          disabled={pendingCount === 0 || readOnly}
+                          onClick={handleSave}
+                        >
+                          Сохранить ({pendingCount})
+                        </Button>
+                        <Button size="small" onClick={goPrevWorker} disabled={!hasPrevWorker}>
+                          ← Предыдущий
+                        </Button>
+                        <Button size="small" onClick={goNextWorker} disabled={!hasNextWorker}>
+                          Следующий →
+                        </Button>
+                      </Space>
+                    </div>
                   )}
-                >
                   {!selectedWorker ? (
                     <Empty description="Нет выбранного сотрудника" />
                   ) : competencyRows.length === 0 ? (
-                    <Empty description="Для этого департамента нет требований" />
+                    <Empty description="В кампании не заданы критерии оценки" />
                   ) : (
                     <div style={{ maxHeight: '60vh', overflowY: 'auto' }}>
                       <table style={{ width: '100%', borderCollapse: 'collapse' }}>
@@ -383,8 +384,11 @@ export function MyPeriodScoringPage() {
                         </thead>
                         <tbody>
                           {competencyRows.map((c) => {
-                            const grade = selectedWorker.grade_level ?? 0;
-                            const req = reqLookup[c.competency_id]?.[grade];
+                            const req = reqLookup.get(
+                              `${selectedWorker.department_id}:${selectedWorker.grade_level ?? 0}:${c.competency_id}`,
+                            );
+                            // The campaign's own minimum wins over the matrix's.
+                            const minShown = c.min_score ?? req?.required_min ?? null;
                             const sc = currentScore(c.competency_id);
                             const wid = selectedWorker.id;
                             const hasComment = !!currentText(c.competency_id);
@@ -406,8 +410,8 @@ export function MyPeriodScoringPage() {
                                   </Space>
                                 </td>
                                 <td style={{ textAlign: 'center', padding: '8px 4px' }}>
-                                  {req?.required_min != null ? (
-                                    <Text>{req.required_min}</Text>
+                                  {minShown != null ? (
+                                    <Text>{minShown}</Text>
                                   ) : (
                                     <Text type="secondary">—</Text>
                                   )}
@@ -420,6 +424,7 @@ export function MyPeriodScoringPage() {
                                       step={0.1}
                                       precision={1}
                                       controls={false}
+                                      disabled={readOnly}
                                       value={sc ?? undefined}
                                       placeholder="0–10"
                                       style={{ width: 64 }}
@@ -471,14 +476,14 @@ export function MyPeriodScoringPage() {
           workerId={selectedWorker.id}
           competencyId={commentComp}
           competencyName={competencyRows.find(c => c.competency_id === commentComp)?.competency_name ?? ''}
-          deptId={deptId}
+          deptId={selectedWorker.department_id ?? null}
           gradeId={selectedWorker.grade_id ?? null}
           initialRole={activeRole}
           entries={[{
             role: activeRole,
             score: currentScore(commentComp),
             feedback: currentText(commentComp),
-            editable: true,
+            editable: !readOnly,
           }]}
           onSave={(edits) => {
             setDraftText(d => {

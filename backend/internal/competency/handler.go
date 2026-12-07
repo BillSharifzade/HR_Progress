@@ -51,6 +51,8 @@ func (h *Handler) Mount(r chi.Router, jwt *auth.JWTIssuer) {
 			r.Put("/", h.updateDepartment)
 			r.Delete("/", h.deleteDepartment)
 			r.Get("/employees", h.listEmployees)
+			// The department's people × competencies with their latest marks.
+			r.Get("/marks", h.departmentMarks)
 			r.Route("/requirements", func(r chi.Router) {
 				r.Get("/", h.listRequirements)
 				r.Put("/", h.upsertRequirements)
@@ -68,18 +70,24 @@ func (h *Handler) Mount(r chi.Router, jwt *auth.JWTIssuer) {
 			r.With(requireAdmin).Delete("/", h.deletePeriod)
 			r.Post("/scores", h.upsertScore)
 			r.Post("/scores/bulk", h.bulkUpsertScores)
+			// Who evaluates whom is campaign administration, not something
+			// every employee needs to read.
 			r.Route("/participants", func(r chi.Router) {
-				r.Get("/", h.listParticipants)
+				r.With(requireAdminOrATS).Get("/", h.listParticipants)
 				r.With(requireAdmin).Post("/", h.addParticipants)
 			})
 			// Criteria (FR-AS3)
 			r.Get("/criteria", h.listCriteria)
 			r.With(requireAdmin).Put("/criteria", h.setCriteria)
 			// Assessees (FR-AS2) + per-assessee assessors (FR-AS4)
-			r.Get("/assessees", h.listAssessees)
+			r.With(requireAdminOrATS).Get("/assessees", h.listAssessees)
 			r.With(requireAdmin).Post("/assessees", h.addAssessees)
 			r.With(requireAdmin).Delete("/assessees/{user_id}", h.removeAssessee)
-			r.Get("/assessee-assessors", h.listAssesseeAssessors)
+			r.With(requireAdminOrATS).Get("/assessee-assessors", h.listAssesseeAssessors)
+			// Results review (assessee × criterion, voices, completeness) and
+			// a manual re-derivation of the matrix marks.
+			r.With(requireAdminOrATS).Get("/results", h.periodResults)
+			r.With(requireAdmin).Post("/recompute", h.recomputePeriod)
 			r.With(requireAdmin).Put("/assessees/{user_id}/assessors", h.setAssesseeAssessors)
 			// Lifecycle (Section 5, FR-AS9, FR-AS10)
 			r.With(requireAdmin).Post("/transition", h.transitionPeriod)
@@ -91,7 +99,7 @@ func (h *Handler) Mount(r chi.Router, jwt *auth.JWTIssuer) {
 			r.With(requireAdmin).Post("/groups/confirm", h.confirmGroups)
 
 			r.Get("/my-scores", h.listMyScores)
-			r.Get("/consolidated", h.listConsolidated)
+			r.With(requireAdminOrATS).Get("/consolidated", h.listConsolidated)
 		})
 	})
 
@@ -109,7 +117,14 @@ func (h *Handler) Mount(r chi.Router, jwt *auth.JWTIssuer) {
 	r.Route("/me/assessment-periods", func(r chi.Router) {
 		r.Use(auth.RequireAuth(jwt))
 		r.Get("/", h.listMyPeriods)
+		r.Get("/{period_id}/worklist", h.myWorklist)
 	})
+
+	// What the evaluator still has to score — the in-app assessor notification.
+	r.With(auth.RequireAuth(jwt)).Get("/me/assessment-todo", h.myTodo)
+
+	// A worker's matrix marks, campaign by campaign (profile «Ассессмент» tab).
+	r.With(auth.RequireAuth(jwt)).Get("/assessment-results/workers/{user_id}", h.workerResults)
 
 	r.Route("/me/assessment-results", func(r chi.Router) {
 		r.Use(auth.RequireAuth(jwt))
@@ -119,6 +134,17 @@ func (h *Handler) Mount(r chi.Router, jwt *auth.JWTIssuer) {
 	r.Route("/users", func(r chi.Router) {
 		r.Use(auth.RequireAuth(jwt))
 		r.Get("/with-role", h.listUsersWithRole)
+	})
+}
+
+func requireAdminOrATS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, ok := auth.PrincipalFrom(r.Context())
+		if !ok || !(p.HasRole("HR_ADMIN") || p.HasRole("ATS")) {
+			httpx.WriteError(w, http.StatusForbidden, "FORBIDDEN", "HR_ADMIN or ATS required")
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -471,14 +497,21 @@ func (h *Handler) getPeriod(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		period = full
 	}
+	// Individual marks and comments are HR/AtS data until publication, and
+	// even then each employee sees only their own (via /me/assessment-results).
+	pr, _ := auth.PrincipalFrom(r.Context())
+	privileged := pr.HasRole("HR_ADMIN") || pr.HasRole("ATS")
 	criteria, _ := h.svc.ListCriteria(r.Context(), id)
-	assessees, _ := h.svc.ListAssessees(r.Context(), id)
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"period":    period,
-		"scores":    scores,
-		"criteria":  criteria,
-		"assessees": assessees,
-	})
+	out := map[string]any{"period": period, "criteria": criteria}
+	if privileged {
+		assessees, _ := h.svc.ListAssessees(r.Context(), id)
+		out["scores"] = scores
+		out["assessees"] = assessees
+	} else {
+		out["scores"] = []Score{}
+		out["assessees"] = []Assessee{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) updatePeriod(w http.ResponseWriter, r *http.Request) {
@@ -547,18 +580,9 @@ func (h *Handler) upsertScore(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p, _ := auth.PrincipalFrom(r.Context())
-	score, err := h.svc.UpsertScore(r.Context(), periodID, req, p.UserID)
+	score, err := h.svc.UpsertScore(r.Context(), periodID, req, p.UserID, p.HasRole("HR_ADMIN"))
 	if err != nil {
-		switch {
-		case errors.Is(err, ErrNotFound):
-			httpx.WriteError(w, http.StatusNotFound, "NOT_FOUND", "period not found")
-		case errors.Is(err, ErrNotParticipant):
-			httpx.WriteError(w, http.StatusForbidden, "NOT_PARTICIPANT", "вы не назначены оценщиком в этом периоде")
-		case errors.Is(err, ErrRoleNotInParticipant):
-			httpx.WriteError(w, http.StatusForbidden, "WRONG_ROLE", "роль не соответствует вашему участию")
-		default:
-			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
-		}
+		writeScoreError(w, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, score)
@@ -599,20 +623,30 @@ func (h *Handler) bulkUpsertScores(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p, _ := auth.PrincipalFrom(r.Context())
-	if err := h.svc.BulkUpsertScores(r.Context(), periodID, reqs, p.UserID); err != nil {
-		switch {
-		case errors.Is(err, ErrNotFound):
-			httpx.WriteError(w, http.StatusNotFound, "NOT_FOUND", "period not found")
-		case errors.Is(err, ErrNotParticipant):
-			httpx.WriteError(w, http.StatusForbidden, "NOT_PARTICIPANT", "вы не назначены оценщиком в этом периоде")
-		case errors.Is(err, ErrRoleNotInParticipant):
-			httpx.WriteError(w, http.StatusForbidden, "WRONG_ROLE", "роль не соответствует вашему участию")
-		default:
-			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
-		}
+	if err := h.svc.BulkUpsertScores(r.Context(), periodID, reqs, p.UserID, p.HasRole("HR_ADMIN")); err != nil {
+		writeScoreError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeScoreError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		httpx.WriteError(w, http.StatusNotFound, "NOT_FOUND", "period not found")
+	case errors.Is(err, ErrNotParticipant):
+		httpx.WriteError(w, http.StatusForbidden, "NOT_PARTICIPANT", "вы не назначены оценщиком в этом периоде")
+	case errors.Is(err, ErrRoleNotInParticipant):
+		httpx.WriteError(w, http.StatusForbidden, "WRONG_ROLE", "роль не соответствует вашему участию")
+	case errors.Is(err, ErrPeriodLocked):
+		httpx.WriteError(w, http.StatusConflict, "PERIOD_LOCKED",
+			"кампания не принимает оценки: результаты уже подтверждены или опубликованы")
+	case errors.Is(err, ErrOutOfScope):
+		httpx.WriteError(w, http.StatusForbidden, "OUT_OF_SCOPE",
+			"этого сотрудника или эту компетенцию вы в данной кампании не оцениваете")
+	default:
+		httpx.WriteError(w, http.StatusUnprocessableEntity, "INVALID", err.Error())
+	}
 }
 
 func (h *Handler) listParticipants(w http.ResponseWriter, r *http.Request) {
@@ -690,16 +724,10 @@ func (h *Handler) listConsolidated(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "BAD_PARAM", "invalid period_id")
 		return
 	}
-	// Consolidated results are admin-only until the campaign is published
-	// (FR-AS9/AS10). Non-admins may read them only after publication.
-	p, _ := auth.PrincipalFrom(r.Context())
-	if !p.HasRole("HR_ADMIN") {
-		period, err := h.svc.GetPeriodFull(r.Context(), periodID)
-		if err != nil || period.Status != StatusPublished {
-			httpx.WriteError(w, http.StatusForbidden, "NOT_PUBLISHED", "результаты ещё не опубликованы")
-			return
-		}
-	}
+	// HR and AtS only (route guard): before 0019 any employee could list
+	// every colleague's marks once a campaign was published. Employees read
+	// their own via /me/assessment-results, heads via the profile and the
+	// department marks.
 	rows, err := h.svc.ListConsolidated(r.Context(), periodID)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())

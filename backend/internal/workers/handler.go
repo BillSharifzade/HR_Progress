@@ -40,14 +40,16 @@ func (h *Handler) Mount(r chi.Router, jwt *auth.JWTIssuer) {
 	r.Route("/workers", func(r chi.Router) {
 		r.Use(auth.RequireAuth(jwt))
 		r.Get("/", h.list)
-		r.Post("/", h.create)
+		// Card writes are HR_ADMIN, as the UI has always assumed
+		// (permissions.ts canEditWorkers); until now only the UI enforced it.
+		r.With(requireAdmin).Post("/", h.create)
 		// Static segment, so chi matches it ahead of /{worker_id}.
 		r.With(requireExport).Get("/export", h.export)
 		r.Route("/{worker_id}", func(r chi.Router) {
 			r.Get("/", h.get)
-			r.Patch("/", h.update)
-			r.Post("/activate", h.activate)
-			r.Post("/deactivate", h.deactivate)
+			r.With(requireAdmin).Patch("/", h.update)
+			r.With(requireAdmin).Post("/activate", h.activate)
+			r.With(requireAdmin).Post("/deactivate", h.deactivate)
 			// Reads follow the worker card; every write is HR_ADMIN, the same
 			// rule the digital-profile stores use.
 			r.Route("/certifications", func(r chi.Router) {
@@ -81,15 +83,15 @@ func (h *Handler) Mount(r chi.Router, jwt *auth.JWTIssuer) {
 	r.Route("/positions", func(r chi.Router) {
 		r.Use(auth.RequireAuth(jwt))
 		r.Get("/", h.listPositions)
-		r.Post("/", h.createPosition)
+		r.With(requireAdmin).Post("/", h.createPosition)
 	})
 
 	r.Route("/sections", func(r chi.Router) {
 		r.Use(auth.RequireAuth(jwt))
 		r.Get("/", h.listSections)
-		r.Post("/", h.createSection)
-		r.Patch("/{section_id}", h.updateSection)
-		r.Delete("/{section_id}", h.deleteSection)
+		r.With(requireAdmin).Post("/", h.createSection)
+		r.With(requireAdmin).Patch("/{section_id}", h.updateSection)
+		r.With(requireAdmin).Delete("/{section_id}", h.deleteSection)
 	})
 }
 
@@ -489,7 +491,8 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusUnprocessableEntity, "VALIDATION", err.Error())
 		return
 	}
-	worker, err := h.repo.Update(r.Context(), id, req)
+	actor, _ := auth.PrincipalFrom(r.Context())
+	worker, err := h.repo.Update(r.Context(), id, req, actor.UserID)
 	if errors.Is(err, ErrNotFound) {
 		httpx.WriteError(w, http.StatusNotFound, "NOT_FOUND", "worker not found")
 		return

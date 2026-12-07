@@ -40,6 +40,9 @@ func (h *Handler) mountProfile(r chi.Router) {
 		r.With(requireAdmin).Delete("/{experience_id}", h.deleteExperience)
 	})
 
+	// Read-only, leadership-scoped: see CanSeeCPS.
+	r.Get("/cps", h.getCPS)
+
 	r.Route("/survey", func(r chi.Router) {
 		r.Get("/", h.listSurvey)
 		r.With(requireAdmin).Post("/", h.upsertSurvey)

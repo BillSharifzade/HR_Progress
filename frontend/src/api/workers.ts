@@ -1,6 +1,9 @@
+import type { AxiosError } from 'axios';
+
 import { client } from './client';
 import type {
   Worker,
+  WorkerCPSProfile,
   WorkerSummary,
   WorkerCertification,
   WorkerHistory,
@@ -176,6 +179,22 @@ export async function exportWorkers(params?: ListWorkersParams): Promise<string>
 }
 
 // ─── Digital profile ────────────────────────────────────────────────────────
+
+/**
+ * The approved ЦПС blocks, or null when there is none for this person or the
+ * viewer may not see it (only HR and the person's leadership may: it holds
+ * ДЧР's view of their weaknesses). Both are ordinary, so neither is an error.
+ */
+export async function getWorkerCPS(workerId: string): Promise<WorkerCPSProfile | null> {
+  try {
+    const r = await client.get<WorkerCPSProfile>(`/workers/${workerId}/cps`);
+    return r.data;
+  } catch (err) {
+    const status = (err as AxiosError).response?.status;
+    if (status === 403 || status === 404) return null;
+    throw err;
+  }
+}
 
 export async function getWorkerProfile(workerId: string): Promise<WorkerProfileData> {
   const r = await client.get<WorkerProfileData>(`/workers/${workerId}/profile/`);

@@ -27,34 +27,75 @@ func (s *Service) ListEmployees(ctx context.Context, deptID uuid.UUID) ([]Employ
 	return s.repo.ListEmployees(ctx, deptID)
 }
 
-func (s *Service) BulkUpsertScores(ctx context.Context, periodID uuid.UUID, reqs []UpsertScoreRequest, principalID uuid.UUID) error {
-	if _, err := s.repo.GetPeriod(ctx, periodID); err != nil {
-		return ErrNotFound
+// scoreContext is what validating a batch of marks needs, loaded once.
+type scoreContext struct {
+	period  Period
+	roles   []string
+	scope   map[string][]WorkEmployee
+	comps   map[uuid.UUID]bool
+	isAdmin bool
+}
+
+func (s *Service) loadScoreContext(ctx context.Context, periodID, principalID uuid.UUID, isAdmin bool) (*scoreContext, error) {
+	p, err := s.repo.GetPeriod(ctx, periodID)
+	if err != nil {
+		return nil, ErrNotFound
 	}
 	roles, err := s.repo.MyRolesIn(ctx, periodID, principalID)
 	if err != nil {
+		return nil, err
+	}
+	if len(roles) == 0 && !isAdmin {
+		return nil, ErrNotParticipant
+	}
+	scope, err := s.repo.ScopeFor(ctx, p, principalID, roles)
+	if err != nil {
+		return nil, err
+	}
+	list, err := s.repo.PeriodCompetencies(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	comps := make(map[uuid.UUID]bool, len(list))
+	for _, c := range list {
+		comps[c.CompetencyID] = true
+	}
+	return &scoreContext{period: p, roles: roles, scope: scope, comps: comps, isAdmin: isAdmin}, nil
+}
+
+// resolveRole picks the role a mark is saved under: the requested one, or
+// the evaluator's only role.
+func (sc *scoreContext) resolveRole(req UpsertScoreRequest) (string, error) {
+	if req.AssessorRole != "" {
+		return req.AssessorRole, nil
+	}
+	if len(sc.roles) != 1 {
+		return "", errors.New("assessor_role is required when the evaluator holds several roles")
+	}
+	return sc.roles[0], nil
+}
+
+// BulkUpsertScores validates every mark first and writes only if all pass, so
+// a rejected row can no longer leave the rows before it half-saved.
+func (s *Service) BulkUpsertScores(ctx context.Context, periodID uuid.UUID, reqs []UpsertScoreRequest, principalID uuid.UUID, isAdmin bool) error {
+	sc, err := s.loadScoreContext(ctx, periodID, principalID, isAdmin)
+	if err != nil {
 		return err
 	}
-	if len(roles) == 0 {
-		return ErrNotParticipant
-	}
-	roleSet := make(map[string]bool, len(roles))
-	for _, r := range roles {
-		roleSet[r] = true
+	roles := make([]string, len(reqs))
+	for i, req := range reqs {
+		role, err := sc.resolveRole(req)
+		if err != nil {
+			return fmt.Errorf("score #%d: %w", i, err)
+		}
+		if err := s.CheckCanScore(ctx, sc.period, principalID, isAdmin, req, role, sc.roles, sc.scope, sc.comps); err != nil {
+			return err
+		}
+		roles[i] = role
 	}
 	for i, req := range reqs {
-		role := req.AssessorRole
-		if role == "" {
-			if len(roles) != 1 {
-				return fmt.Errorf("score #%d: assessor_role is required when participant holds multiple roles", i)
-			}
-			role = roles[0]
-		}
-		if !roleSet[role] {
-			return ErrRoleNotInParticipant
-		}
 		autoInterp := s.computeAutoInterp(ctx, req.EmployeeID, req.CompetencyID, req.Score)
-		if _, err := s.repo.UpsertScoreFor(ctx, periodID, req.EmployeeID, req.CompetencyID, principalID, role, req.Score, req.Feedback, autoInterp); err != nil {
+		if _, err := s.repo.UpsertScoreFor(ctx, periodID, req.EmployeeID, req.CompetencyID, principalID, roles[i], req.Score, req.Feedback, autoInterp); err != nil {
 			return err
 		}
 		if err := s.repo.MaybeFinalize(ctx, periodID, req.EmployeeID, req.CompetencyID); err != nil {
@@ -394,33 +435,17 @@ func (s *Service) DeleteCompetency(ctx context.Context, id uuid.UUID) error {
 	return s.repo.DeleteCompetency(ctx, id)
 }
 
-func (s *Service) UpsertScore(ctx context.Context, periodID uuid.UUID, req UpsertScoreRequest, principalID uuid.UUID) (Score, error) {
-	if _, err := s.repo.GetPeriod(ctx, periodID); err != nil {
-		return Score{}, ErrNotFound
-	}
-	roles, err := s.repo.MyRolesIn(ctx, periodID, principalID)
+func (s *Service) UpsertScore(ctx context.Context, periodID uuid.UUID, req UpsertScoreRequest, principalID uuid.UUID, isAdmin bool) (Score, error) {
+	sc, err := s.loadScoreContext(ctx, periodID, principalID, isAdmin)
 	if err != nil {
 		return Score{}, err
 	}
-	if len(roles) == 0 {
-		return Score{}, ErrNotParticipant
+	role, err := sc.resolveRole(req)
+	if err != nil {
+		return Score{}, err
 	}
-	role := req.AssessorRole
-	if role == "" {
-		if len(roles) != 1 {
-			return Score{}, errors.New("assessor_role required when participant has multiple roles")
-		}
-		role = roles[0]
-	}
-	found := false
-	for _, r := range roles {
-		if r == role {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return Score{}, ErrRoleNotInParticipant
+	if err := s.CheckCanScore(ctx, sc.period, principalID, isAdmin, req, role, sc.roles, sc.scope, sc.comps); err != nil {
+		return Score{}, err
 	}
 	autoInterp := s.computeAutoInterp(ctx, req.EmployeeID, req.CompetencyID, req.Score)
 	score, err := s.repo.UpsertScoreFor(ctx, periodID, req.EmployeeID, req.CompetencyID, principalID, role, req.Score, req.Feedback, autoInterp)
@@ -439,7 +464,9 @@ func (s *Service) computeAutoInterp(ctx context.Context, employeeID, competencyI
 	if score == nil {
 		return nil
 	}
-	lk, err := s.LookupInterpretationForScore(ctx, employeeID, competencyID, int(*score))
+	// Same rounding as the screen (RoundMark), so the stored text is the one
+	// the evaluator saw: 7.6 picks the text for 8, not for 7.
+	lk, err := s.LookupInterpretationForScore(ctx, employeeID, competencyID, RoundMark(*score))
 	if err != nil || !lk.Found {
 		return nil
 	}

@@ -5,8 +5,13 @@ export interface DashboardKPIs {
   departments: number;
   competencies: number;
   active_campaigns: number;
+  /** Active employees with at least one published mark. */
   assessed_workers: number;
+  /** Mean of the current marks (latest published campaign per person × competency). */
   avg_score: number | null;
+  marks_with_requirement: number;
+  marks_below_requirement: number;
+  workers_below_requirement: number;
 }
 
 export interface DashboardBucket {
@@ -22,6 +27,8 @@ export interface CompetencyGap {
   required_min: number;
   delta: number;
   assessed: number;
+  /** People whose mark is below their own department/grade minimum. */
+  below: number;
 }
 
 export interface CampaignProgress {
@@ -37,6 +44,7 @@ export interface CampaignProgress {
 export interface TrendPoint {
   month: string;
   hired: number;
+  left: number;
   total: number;
 }
 

@@ -343,11 +343,13 @@ func (r *Repository) GetPeriod(ctx context.Context, id uuid.UUID) (Period, error
 
 func (r *Repository) ListScores(ctx context.Context, periodID uuid.UUID) ([]Score, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT id, period_id, employee_id, competency_id, assessor_role,
-		       score, feedback, auto_interpretation, assessed_by, assessed_at, updated_at
-		FROM assessment_scores
-		WHERE period_id = $1
-		ORDER BY employee_id, competency_id, assessor_role`, periodID)
+		SELECT s.id, s.period_id, s.employee_id, s.competency_id, s.assessor_role,
+		       s.score, s.feedback, s.auto_interpretation, s.assessed_by, s.assessed_at, s.updated_at,
+		       s.user_id, u.full_name
+		FROM assessment_scores s
+		LEFT JOIN users u ON u.id = s.user_id
+		WHERE s.period_id = $1
+		ORDER BY s.employee_id, s.competency_id, s.assessor_role, u.full_name`, periodID)
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +359,8 @@ func (r *Repository) ListScores(ctx context.Context, periodID uuid.UUID) ([]Scor
 	for rows.Next() {
 		var s Score
 		if err := rows.Scan(&s.ID, &s.PeriodID, &s.EmployeeID, &s.CompetencyID, &s.AssessorRole,
-			&s.Score, &s.Feedback, &s.AutoInterpretation, &s.AssessedBy, &s.AssessedAt, &s.UpdatedAt); err != nil {
+			&s.Score, &s.Feedback, &s.AutoInterpretation, &s.AssessedBy, &s.AssessedAt, &s.UpdatedAt,
+			&s.UserID, &s.AssessorName); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

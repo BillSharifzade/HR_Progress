@@ -148,6 +148,18 @@ func (s *Service) Me(ctx context.Context, userID uuid.UUID) (*User, error) {
 }
 
 func rowToUser(row *userRow, roles []string, deptIDs []uuid.UUID, secIDs []uuid.UUID) User {
+	// Most employees hold no role at all. A nil slice would go out as
+	// "roles": null, and the web app — which calls roles.includes(...) on
+	// every page — rendered a blank screen for every rank-and-file login.
+	if roles == nil {
+		roles = []string{}
+	}
+	if deptIDs == nil {
+		deptIDs = []uuid.UUID{}
+	}
+	if secIDs == nil {
+		secIDs = []uuid.UUID{}
+	}
 	return User{
 		ID:                 row.ID,
 		PersonnelNumber:    row.PersonnelNumber,

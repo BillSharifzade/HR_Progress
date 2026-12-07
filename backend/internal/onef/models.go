@@ -30,18 +30,21 @@ type OneFUser struct {
 
 // SyncRun is one polling attempt recorded in onef_sync_runs.
 type SyncRun struct {
-	ID            uuid.UUID  `json:"id"`
-	StartedAt     time.Time  `json:"started_at"`
-	FinishedAt    *time.Time `json:"finished_at,omitempty"`
-	TriggeredBy   *uuid.UUID `json:"triggered_by,omitempty"`
-	TriggerKind   string     `json:"trigger_kind"`
-	Status        string     `json:"status"`
-	FetchedCount  int        `json:"fetched_count"`
-	CreatedCount  int        `json:"created_count"`
-	UpdatedCount  int        `json:"updated_count"`
-	SkippedCount  int        `json:"skipped_count"`
-	ErrorMessage  *string    `json:"error_message,omitempty"`
-	DurationMS    *int       `json:"duration_ms,omitempty"`
+	ID               uuid.UUID  `json:"id"`
+	StartedAt        time.Time  `json:"started_at"`
+	FinishedAt       *time.Time `json:"finished_at,omitempty"`
+	TriggeredBy      *uuid.UUID `json:"triggered_by,omitempty"`
+	TriggerKind      string     `json:"trigger_kind"`
+	Status           string     `json:"status"`
+	FetchedCount     int        `json:"fetched_count"`
+	CreatedCount     int        `json:"created_count"`
+	UpdatedCount     int        `json:"updated_count"`
+	SkippedCount     int        `json:"skipped_count"`
+	ErrorMessage     *string    `json:"error_message,omitempty"`
+	DurationMS       *int       `json:"duration_ms,omitempty"`
+	DeactivatedCount int        `json:"deactivated_count"`
+	ReactivatedCount int        `json:"reactivated_count"`
+	Issues           []Issue    `json:"issues"`
 }
 
 // SyncResult is the in-memory tally returned by Service.RunSync.
@@ -54,7 +57,42 @@ type SyncResult struct {
 	SkippedCount int       `json:"skipped_count"`
 	DurationMS   int       `json:"duration_ms"`
 	Error        string    `json:"error,omitempty"`
+	// DeactivatedCount: cards switched off because the person is no longer in
+	// the 1F feed (or moved to an out-of-scope department).
+	DeactivatedCount int `json:"deactivated_count"`
+	// ReactivatedCount: cards the sync itself had switched off, back in the feed.
+	ReactivatedCount int     `json:"reactivated_count"`
+	Issues           []Issue `json:"issues"`
 }
+
+// Issue is one per-person finding of a sync run. Before these were kept, every
+// reconcile failure went to the container log only and the run still read
+// «Успешно» — which is how two employees went unsynced for months.
+type Issue struct {
+	OneFUserID int64  `json:"one_f_user_id,omitempty"`
+	FullName   string `json:"full_name,omitempty"`
+	Kind       string `json:"kind"`
+	// Severity: "error" — the person was not synced; "warning" — synced, but
+	// a field was dropped; "info" — expected, nothing to fix here.
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+}
+
+// Issue kinds.
+const (
+	IssueFailed            = "failed"
+	IssueEmailConflict     = "email_conflict"
+	IssueEmailInvalid      = "email_invalid"
+	IssueMissingDepartment = "missing_department"
+	IssueDeactivated       = "deactivated"
+	IssueReactivated       = "reactivated"
+	IssueDeactivationGuard = "deactivation_guard"
+	// A card made outside 1F (questionnaire, by hand) turned out to be this
+	// 1F person and was merged into their card.
+	IssueMerged = "merged"
+	// A card that looks like a duplicate but was not merged: needs a human.
+	IssueDuplicateSuspect = "duplicate_suspect"
+)
 
 const (
 	TriggerCron   = "cron"

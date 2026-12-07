@@ -163,9 +163,12 @@ type RowOutcome struct {
 	Created     bool
 	Languages   int
 	Employments int
-	Answers     int
-	Certs       int
-	HobbySet    bool
+	// ExperienceKept: HR has already edited this person's work experience,
+	// so the import left it alone.
+	ExperienceKept bool
+	Answers        int
+	Certs          int
+	HobbySet       bool
 }
 
 // Report summarises an import run.
@@ -218,6 +221,14 @@ func (rep Report) String() string {
 	}
 	fmt.Fprintf(&b, "\nrows written: languages=%d  employment=%d  survey answers=%d  certificate links=%d  hobbies=%d\n",
 		langs, emps, answers, certs, hobbies)
+	if n := rep.countBy(func(o RowOutcome) bool { return o.ExperienceKept }); n > 0 {
+		fmt.Fprintf(&b, "work experience left as HR edited it: %d people\n", n)
+		for _, o := range rep.Outcomes {
+			if o.ExperienceKept {
+				fmt.Fprintf(&b, "  row %-4d %s\n", o.SourceRow, trimTo(o.MatchName, 50))
+			}
+		}
+	}
 
 	// Skipped rows, grouped by reason.
 	byReason := map[string][]RowOutcome{}
@@ -292,6 +303,16 @@ type Importer struct {
 	pool          *pgxpool.Pool
 	createMissing bool
 	roster        *OneFRoster
+	// onlyExperience re-imports nothing but «Опыт работы» — for re-running
+	// the employer parser without touching anything else an import wrote.
+	onlyExperience bool
+}
+
+// WithOnlyExperience limits the run to work experience. It never creates
+// anyone: a respondent who is not matched is reported and skipped.
+func (im *Importer) WithOnlyExperience() *Importer {
+	im.onlyExperience = true
+	return im
 }
 
 func New(pool *pgxpool.Pool) *Importer { return &Importer{pool: pool} }
@@ -391,7 +412,7 @@ func (im *Importer) Run(ctx context.Context, f *File, dryRun bool) (*Report, err
 			// whose sync is failing, and creating a local user would duplicate
 			// them once that is fixed — the sync keys on one_f_user_id and
 			// would not recognise the row we made.
-			if im.createMissing {
+			if im.createMissing && !im.onlyExperience {
 				if oneFName, inOneF := im.roster.Contains(row.FullName); inOneF {
 					// Either they are genuinely in 1F and the sync has not
 					// delivered them, or the 1F spelling differs enough that
@@ -420,7 +441,11 @@ func (im *Importer) Run(ctx context.Context, f *File, dryRun bool) (*Report, err
 		out.UserID = m.UserID
 		out.MatchName = byName[m.UserID.String()].FullName
 
-		if err := im.writeRow(ctx, tx, row, m.UserID, &out); err != nil {
+		write := im.writeRow
+		if im.onlyExperience {
+			write = writeExperienceOnly
+		}
+		if err := write(ctx, tx, row, m.UserID, &out); err != nil {
 			return nil, fmt.Errorf("row %d (%s): %w", row.SourceRow, row.FullName, err)
 		}
 		rep.Outcomes = append(rep.Outcomes, out)
@@ -501,22 +526,9 @@ func (im *Importer) writeRow(ctx context.Context, tx pgx.Tx, row Row, userID uui
 		out.Languages++
 	}
 
-	// --- work experience: replace this importer's own rows only ---
-	if _, err := tx.Exec(ctx,
-		`DELETE FROM user_work_experience WHERE user_id = $1 AND source = $2`,
-		userID, SourceForm); err != nil {
-		return fmt.Errorf("clear employment: %w", err)
-	}
-	for i, e := range ParseEmployment(row.PreviousEmployers) {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO user_work_experience
-				(user_id, company, position, description, sort_order, raw_text, source)
-			VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-			userID, e.Company, nilIfBlank(e.Position), nilIfBlank(e.Description),
-			i, e.Raw, SourceForm); err != nil {
-			return fmt.Errorf("employment %q: %w", e.Company, err)
-		}
-		out.Employments++
+	// --- work experience ---
+	if err := replaceFormExperience(ctx, tx, row.PreviousEmployers, userID, out); err != nil {
+		return err
 	}
 
 	// --- open-ended answers ---
@@ -597,6 +609,47 @@ func parseSubmitted(s string) *time.Time {
 		if t, err := time.Parse(layout, s); err == nil {
 			return &t
 		}
+	}
+	return nil
+}
+
+// writeExperienceOnly is writeRow reduced to work experience.
+func writeExperienceOnly(ctx context.Context, tx pgx.Tx, row Row, userID uuid.UUID, out *RowOutcome) error {
+	return replaceFormExperience(ctx, tx, row.PreviousEmployers, userID, out)
+}
+
+// replaceFormExperience replaces this importer's own work-experience rows —
+// unless HR has touched the person's experience since: added a row by hand
+// or edited an imported one. Then everything is left as HR made it.
+func replaceFormExperience(ctx context.Context, tx pgx.Tx, answer string, userID uuid.UUID, out *RowOutcome) error {
+	var touched bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+		  SELECT 1 FROM user_work_experience
+		   WHERE user_id = $1
+		     AND (source <> $2 OR updated_at > created_at + interval '1 second'))`,
+		userID, SourceForm).Scan(&touched); err != nil {
+		return fmt.Errorf("check employment edits: %w", err)
+	}
+	if touched {
+		out.ExperienceKept = true
+		return nil
+	}
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM user_work_experience WHERE user_id = $1 AND source = $2`,
+		userID, SourceForm); err != nil {
+		return fmt.Errorf("clear employment: %w", err)
+	}
+	for i, e := range ParseEmployment(answer) {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO user_work_experience
+				(user_id, company, position, started_on, ended_on, description, sort_order, raw_text, source)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+			userID, e.Company, nilIfBlank(e.Position), e.StartedOn, e.EndedOn, nilIfBlank(e.Description),
+			i, e.Raw, SourceForm); err != nil {
+			return fmt.Errorf("employment %q: %w", e.Company, err)
+		}
+		out.Employments++
 	}
 	return nil
 }

@@ -19,6 +19,7 @@ import {
 import { listWorkers, listSections } from '../../api/workers';
 import type { Assessee, CampaignStatus, Criterion, LearningGroup } from '../../types';
 import { CampaignStatusColor, CampaignStatusLabel } from '../../types';
+import { CampaignResultsTab } from './CampaignResultsTab';
 
 const { Text } = Typography;
 
@@ -41,6 +42,7 @@ export function CampaignDetailPage() {
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['period', pid] });
     qc.invalidateQueries({ queryKey: ['admin-periods'] });
+    qc.invalidateQueries({ queryKey: ['period-results', pid] });
   };
 
   const { data: pw, isLoading } = useQuery({ queryKey: ['period', pid], queryFn: () => getPeriodWithScores(pid) });
@@ -91,7 +93,9 @@ export function CampaignDetailPage() {
       />
 
       <Tabs
+        defaultActiveKey={status === 'draft' || status === 'assigned' ? 'criteria' : 'results'}
         items={[
+          { key: 'results', label: 'Результаты', children: <CampaignResultsTab pid={pid} /> },
           { key: 'criteria', label: 'Критерии', children: <CriteriaTab pid={pid} criteria={pw.criteria ?? []} competencies={competencies} onChange={invalidate} /> },
           { key: 'assessees', label: 'Участники', children: <AssesseesTab pid={pid} /> },
           { key: 'assessors', label: 'Асессоры', children: <AssessorsTab pid={pid} /> },
@@ -180,12 +184,16 @@ function AssesseesTab({ pid }: { pid: string }) {
       msg.success(`Добавлено участников: ${r.added}`);
       setDeptIds([]); setSectionIds([]); setUserIds([]);
       qc.invalidateQueries({ queryKey: ['assessees', pid] });
+      qc.invalidateQueries({ queryKey: ['period-results', pid] });
     },
     onError: () => msg.error('Не удалось добавить'),
   });
   const remove = useMutation({
     mutationFn: (userId: string) => removeAssessee(pid, userId),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['assessees', pid] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['assessees', pid] });
+      qc.invalidateQueries({ queryKey: ['period-results', pid] });
+    },
   });
 
   return (
@@ -249,7 +257,11 @@ function AssessorsTab({ pid }: { pid: string }) {
 
   const save = useMutation({
     mutationFn: (p: { assesseeId: string; ids: string[] }) => setAssesseeAssessors(pid, p.assesseeId, p.ids),
-    onSuccess: () => { msg.success('Сохранено'); qc.invalidateQueries({ queryKey: ['assessee-assessors', pid] }); },
+    onSuccess: () => {
+      msg.success('Сохранено');
+      qc.invalidateQueries({ queryKey: ['assessee-assessors', pid] });
+      qc.invalidateQueries({ queryKey: ['period-results', pid] });
+    },
     onError: () => msg.error('Не удалось сохранить'),
   });
 

@@ -24,3 +24,6 @@ frontend/vite.config.d.ts
 
 # OS
 .DS_Store
+
+# Approved ЦПС workbooks: one sheet of personal data per employee. Never commit.
+ЦПС/

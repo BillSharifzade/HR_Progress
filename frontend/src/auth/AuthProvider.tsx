@@ -19,7 +19,13 @@ interface AuthContextValue {
 export const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUserState] = useState<User | null>(null);
+  // Older API builds sent "roles": null for employees without a role; every
+  // page reads user.roles, so never let a null in.
+  const setUser = useCallback(
+    (u: User | null) => setUserState(u ? { ...u, roles: u.roles ?? [] } : null),
+    [],
+  );
   const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
   const { mode } = useThemeMode();

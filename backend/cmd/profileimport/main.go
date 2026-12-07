@@ -33,6 +33,8 @@ func main() {
 			"create an employee for a respondent found in neither the database nor 1F (requires -onef)")
 		oneFFile = flag.String("onef", "",
 			"raw 1F payload, used to tell an unknown person from one whose sync is failing")
+		onlyExperience = flag.Bool("only-experience", false,
+			"re-import work experience only (re-runs the employer parser; leaves people whose experience HR edited)")
 	)
 	flag.Parse()
 
@@ -67,6 +69,13 @@ func main() {
 	defer pool.Close()
 
 	importer := profileimport.New(pool)
+	if *onlyExperience {
+		if *createMissing {
+			fmt.Fprintln(os.Stderr, "-only-experience never creates employees: drop -create-missing")
+			os.Exit(2)
+		}
+		importer = importer.WithOnlyExperience()
+	}
 	if *createMissing {
 		roster, err := profileimport.LoadOneFRoster(*oneFFile)
 		if err != nil {
