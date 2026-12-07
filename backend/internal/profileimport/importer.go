@@ -43,6 +43,12 @@ var outOfScopeDepartments = map[string]bool{
 // Акмал/Акмалчон, Хайрулло/Хайрулоджон, Ульвия/Бибиулвия. The department
 // corroborates every entry.
 //
+// Added 2026-12-07: «Рустамзод Парвиз Садруло» (0.805) is «Рустамов Парвиз
+// Садрулоевич» — the Tajik and Russian forms of one surname, the same name and
+// patronymic, and the only Парвиз in the company. Here the department does
+// NOT corroborate: the form says «Закуп и Логистика», 1F has him in АХД, whose
+// supply and warehousing section does that work.
+//
 // An explicit list is used rather than lowering the threshold, because the
 // threshold also guards the genuine collisions in this data — "Давлатов
 // Лутфулло" scores 0.850 against "Давлатзода Хайрулло Лутфулло" and is a
@@ -55,6 +61,7 @@ var reviewedNameOverrides = map[string]string{
 	"собиров акмал шокирович":       "Собиров Акмалчон Шокирович",
 	"убайдулзода хайрулло абдурахим": "Убайдулзода Хайрулоджон Абдурахим",
 	"зарипова ульвия хуршедовна":    "Зарипова Бибиулвия Хуршедовна",
+	"рустамзод парвиз садруло":     "Рустамов Парвиз Садрулоевич",
 }
 
 // resolveOverride finds the employee a reviewed override names. The daily
