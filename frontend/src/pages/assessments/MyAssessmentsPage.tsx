@@ -1,4 +1,4 @@
-import { Card, Empty, Space, Table, Tag, Typography } from 'antd';
+import { Card, Empty, Progress, Space, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -6,9 +6,9 @@ import dayjs from 'dayjs';
 
 import { PageHeader } from '../../components/PageHeader';
 import { PageSkeleton } from '../../components/PageSkeleton';
-import { listMyAssessmentPeriods } from '../../api/competency';
+import { getMyAssessmentTodo, listMyAssessmentPeriods } from '../../api/competency';
 import type { MyAssessmentPeriod, ParticipantRole } from '../../types';
-import { ParticipantRoleLabel } from '../../types';
+import { CampaignStatusColor, CampaignStatusLabel, ParticipantRoleLabel } from '../../types';
 
 const { Text } = Typography;
 
@@ -26,6 +26,9 @@ export function MyAssessmentsPage() {
     queryKey: ['my-assessment-periods'],
     queryFn: listMyAssessmentPeriods,
   });
+
+  const { data: todo } = useQuery({ queryKey: ['assessment-todo'], queryFn: getMyAssessmentTodo });
+  const todoOf = (id: string) => todo?.periods.find(p => p.period_id === id);
 
   if (isLoading) return <PageSkeleton type="list" />;
 
@@ -67,11 +70,28 @@ export function MyAssessmentsPage() {
       ),
     },
     {
+      title: 'Мой прогресс',
+      width: 200,
+      render: (_, row) => {
+        const t = todoOf(row.period_id);
+        if (!t) return <Text type="secondary" style={{ fontSize: 12 }}>—</Text>;
+        const done = t.total_cells - t.pending_cells;
+        return (
+          <div>
+            <Progress percent={Math.round((done / t.total_cells) * 100)} size="small" />
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              {t.pending_employees > 0 ? `Осталось сотрудников: ${t.pending_employees}` : 'Все оценки выставлены'}
+            </Text>
+          </div>
+        );
+      },
+    },
+    {
       title: 'Статус',
-      width: 110,
+      width: 130,
       render: (_, row) => (
-        <Tag color={row.is_active ? 'green' : 'default'}>
-          {row.is_active ? 'Активен' : 'Завершён'}
+        <Tag color={CampaignStatusColor[row.status] ?? 'default'}>
+          {CampaignStatusLabel[row.status] ?? row.status}
         </Tag>
       ),
     },
@@ -80,12 +100,12 @@ export function MyAssessmentsPage() {
   return (
     <>
       <PageHeader
-        title="Мои оценки"
-        subtitle="Периоды, в которых вы участвуете как оценщик"
+        title="Оценка сотрудников"
+        subtitle="Кампании, в которых вы оцениваете коллег — как ассессор или руководитель. Свои результаты смотрите в разделе «Мои результаты»."
       />
       <Card size="small">
         {periods.length === 0 ? (
-          <Empty description="Вы пока не назначены ни в один период" />
+          <Empty description="Вы пока не оцениваете ни в одной кампании" />
         ) : (
           <Table
             dataSource={periods}

@@ -352,12 +352,16 @@ func (r *Repository) CountAssessees(ctx context.Context, periodID uuid.UUID) (in
 	return n, err
 }
 
-// SyncTalentProfiles stamps every assessee with the publish date/status (FR-AS11).
+// SyncTalentProfiles stamps the publish date on the profile (FR-TP11 /
+// FR-AS11) of every assessee who actually has a result in the campaign.
+// Assessees without a single matrix mark are not marked 'passed'.
 func (r *Repository) SyncTalentProfiles(ctx context.Context, periodID uuid.UUID) error {
 	_, err := r.db.Exec(ctx, `
 		UPDATE users u SET last_assessment_at = now(), last_assessment_status = 'passed'
 		FROM assessment_assessees aa
-		WHERE aa.period_id = $1 AND aa.user_id = u.id`, periodID)
+		WHERE aa.period_id = $1 AND aa.user_id = u.id
+		  AND EXISTS (SELECT 1 FROM assessment_consolidated ac
+		               WHERE ac.period_id = $1 AND ac.employee_id = u.id)`, periodID)
 	return err
 }
 
@@ -367,7 +371,11 @@ func (s *Service) SetCriteria(ctx context.Context, periodID uuid.UUID, inputs []
 	if _, err := s.repo.GetPeriod(ctx, periodID); err != nil {
 		return ErrNotFound
 	}
-	return s.repo.SetCriteria(ctx, periodID, inputs)
+	if err := s.repo.SetCriteria(ctx, periodID, inputs); err != nil {
+		return err
+	}
+	_, err := s.repo.RecomputePeriod(ctx, periodID)
+	return err
 }
 
 func (s *Service) ListCriteria(ctx context.Context, periodID uuid.UUID) ([]Criterion, error) {
@@ -390,15 +398,29 @@ func (s *Service) AddAssessees(ctx context.Context, periodID uuid.UUID, req AddA
 	if err != nil {
 		return 0, errors.New("invalid section_ids")
 	}
-	return s.repo.AddAssessees(ctx, periodID, users, depts, sections)
+	n, err := s.repo.AddAssessees(ctx, periodID, users, depts, sections)
+	if err != nil {
+		return 0, err
+	}
+	// A campaign that names its assessees stops counting marks for anyone else.
+	if _, err := s.repo.RecomputePeriod(ctx, periodID); err != nil {
+		return n, err
+	}
+	return n, nil
 }
 
 func (s *Service) ListAssessees(ctx context.Context, periodID uuid.UUID) ([]Assessee, error) {
 	return s.repo.ListAssessees(ctx, periodID)
 }
 
+// RemoveAssessee drops the person from the campaign. Their raw marks are kept
+// as history; their matrix marks for this campaign go.
 func (s *Service) RemoveAssessee(ctx context.Context, periodID, userID uuid.UUID) error {
-	return s.repo.RemoveAssessee(ctx, periodID, userID)
+	if err := s.repo.RemoveAssessee(ctx, periodID, userID); err != nil {
+		return err
+	}
+	_, err := s.repo.RecomputePeriod(ctx, periodID)
+	return err
 }
 
 func (s *Service) SetAssesseeAssessors(ctx context.Context, periodID, assesseeID uuid.UUID, assessorIDs []string) error {
@@ -406,7 +428,13 @@ func (s *Service) SetAssesseeAssessors(ctx context.Context, periodID, assesseeID
 	if err != nil {
 		return errors.New("invalid assessor_user_ids")
 	}
-	return s.repo.SetAssesseeAssessors(ctx, periodID, assesseeID, ids)
+	if err := s.repo.SetAssesseeAssessors(ctx, periodID, assesseeID, ids); err != nil {
+		return err
+	}
+	// Who gates a cell just changed: an added assessor reopens a finished
+	// cell, a removed one may complete it.
+	_, err = s.repo.RecomputePeriod(ctx, periodID)
+	return err
 }
 
 func (s *Service) ListAssesseeAssessors(ctx context.Context, periodID uuid.UUID) ([]AssesseeAssessor, error) {
@@ -421,6 +449,13 @@ func (s *Service) Transition(ctx context.Context, periodID uuid.UUID, to string,
 	}
 	if !allowedTransition(p.Status, to) {
 		return Period{}, fmt.Errorf("%w: %s → %s", ErrBadTransition, p.Status, to)
+	}
+	// Review, confirmation and publication all read the matrix marks; make
+	// sure they reflect every assignment change made since the last mark.
+	if to == StatusAdminReview || to == StatusConfirmed || to == StatusPublished {
+		if _, err := s.repo.RecomputePeriod(ctx, periodID); err != nil {
+			return Period{}, err
+		}
 	}
 	switch to {
 	case StatusAssigned:
@@ -470,8 +505,8 @@ type EmployeeResult struct {
 	CompetencyName string    `json:"competency_name"`
 	AvgScore       float64   `json:"avg_score"`
 	PublishedAt    *string   `json:"published_at,omitempty"`
-	// Divergent is true when any two role marks (HEAD/DEPT_HEAD/HRA/DCR_HEAD)
-	// for this cell differ by more than 4 (assessment disagreement flag).
+	// Divergent is true when any two voices of the cell — the assessor group
+	// (as one voice), HEAD, DEPT_HEAD, DCR_HEAD — differ by more than 4.
 	Divergent bool `json:"divergent"`
 }
 
@@ -481,15 +516,7 @@ func (r *Repository) MyPublishedResults(ctx context.Context, userID uuid.UUID) (
 	rows, err := r.db.Query(ctx, `
 		SELECT ac.period_id, p.title, ac.competency_id, c.name, ac.avg_score,
 		       to_char(p.published_at, 'YYYY-MM-DD'),
-		       COALESCE((
-		         SELECT MAX(s.score) - MIN(s.score) > 4
-		           FROM assessment_scores s
-		          WHERE s.period_id = ac.period_id
-		            AND s.employee_id = ac.employee_id
-		            AND s.competency_id = ac.competency_id
-		            AND s.assessor_role IN ('HEAD','DEPT_HEAD','HRA','DCR_HEAD')
-		            AND s.score IS NOT NULL
-		       ), false)
+		       ac.divergent
 		FROM assessment_consolidated ac
 		JOIN assessment_periods p ON p.id = ac.period_id
 		JOIN competencies c ON c.id = ac.competency_id

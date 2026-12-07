@@ -2,8 +2,8 @@ import { useState } from 'react';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 import {
-  Avatar, Button, Card, DatePicker,
-  Form, Input, InputNumber, Popconfirm, Select, Space, Tag, Tabs, Typography,
+  Alert, Avatar, Button, Card, DatePicker,
+  Form, Input, InputNumber, Popconfirm, Select, Space, Tag, Tabs, Tooltip, Typography,
   theme as antdTheme,
 } from 'antd';
 import {
@@ -11,7 +11,7 @@ import {
   SafetyCertificateOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import {
   getWorker, updateWorker, activateWorker, deactivateWorker,
@@ -26,12 +26,14 @@ import { canEditWorkers } from '../../auth/permissions';
 import { PageSkeleton } from '../../components/PageSkeleton';
 import { PageHeader } from '../../components/PageHeader';
 import { Field } from '../../components/Field';
+import { CPSCard } from './profile/CPSCard';
 import { DigitalProfileCard } from './profile/DigitalProfileCard';
 import { LanguagesCard } from './profile/LanguagesCard';
 import { ExperienceTab } from './profile/ExperienceTab';
 import { HistoryTab } from './profile/HistoryTab';
 import { SurveyTab } from './profile/SurveyTab';
 import { CertificationsTab } from './profile/CertificationsTab';
+import { AssessmentTab } from './profile/AssessmentTab';
 
 const GRADE_COLORS: Record<number, string> = {
   1: 'default', 2: 'geekblue', 3: 'cyan', 4: 'green', 5: 'orange',
@@ -43,6 +45,15 @@ function tenure(hiredAt: string) {
 }
 function fmt(d?: string | null) { return d ? dayjs(d).format('DD.MM.YYYY') : '—'; }
 
+/** Why a card is inactive, for the tag tooltip and the banner. */
+function deactivationText(w: { deactivated_at?: string | null; deactivation_source?: string | null }) {
+  const when = w.deactivated_at ? ` с ${fmt(w.deactivated_at)}` : '';
+  if (w.deactivation_source === 'onef') {
+    return `Карточка неактивна${when}: сотрудника нет в выгрузке 1Ф (уволен или переведён в организацию вне платформы). История и результаты сохранены; если сотрудник снова появится в 1Ф, карточка активируется автоматически.`;
+  }
+  return `Карточка деактивирована вручную${when}. История и результаты сохранены.`;
+}
+
 // ─── Main ────────────────────────────────────────────────────────────────────
 export function WorkerProfile() {
   const { token } = antdTheme.useToken();
@@ -53,6 +64,8 @@ export function WorkerProfile() {
   const [form] = Form.useForm();
   const [isEditing, setIsEditing] = useState(false);
   const [editDeptId, setEditDeptId] = useState<string | undefined>();
+  const [tab, setTab] = useState('profile');
+  const navigate = useNavigate();
 
   const { data: worker, isLoading } = useQuery({
     queryKey: ['worker', id], queryFn: () => getWorker(id!), enabled: !!id,
@@ -139,9 +152,13 @@ export function WorkerProfile() {
   ) : (
     <Space align="center" wrap size={8}>
       <span>{worker.full_name}</span>
-      <Tag color={worker.is_active ? 'success' : 'default'}>
-        {worker.is_active ? 'Активен' : 'Неактивен'}
-      </Tag>
+      {worker.is_active ? (
+        <Tag color="success">Активен</Tag>
+      ) : (
+        <Tooltip title={deactivationText(worker)}>
+          <Tag>Неактивен{worker.deactivation_source === 'onef' ? ' · нет в 1Ф' : ''}</Tag>
+        </Tooltip>
+      )}
       {worker.grade_name && (
         <Tag color={GRADE_COLORS[worker.grade_level ?? 0] ?? 'default'}>{worker.grade_name}</Tag>
       )}
@@ -174,6 +191,9 @@ export function WorkerProfile() {
     <Form form={form} component={false}>
       <PageHeader title={titleNode} subtitle={subtitle} extra={headerExtra} />
       <Space direction="vertical" size="large" style={{ width: '100%' }}>
+        {!worker.is_active && !isEditing && (
+          <Alert type="warning" showIcon message={deactivationText(worker)} />
+        )}
         {/* Profile summary card (no duplicate name; shows avatar + meta + roles) */}
         <Card size="small">
           <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
@@ -196,7 +216,7 @@ export function WorkerProfile() {
         </Card>
 
         {/* Tabs */}
-        <Tabs items={[
+        <Tabs activeKey={tab} onChange={setTab} items={[
           {
             key: 'profile',
             label: 'Профиль',
@@ -286,19 +306,54 @@ export function WorkerProfile() {
                         <Input size="small" style={{ maxWidth: 260 }} placeholder="Введите должность" />
                       </Form.Item>
                     } />
+                  {!isEditing && (
+                    <>
+                      <Field label="Руководитель отдела" value={worker.section_head_names} editing={false} control={null} />
+                      <Field label="Руководитель департамента" value={worker.dept_head_names} editing={false} control={null} />
+                      <Field
+                        label="Последний ассессмент"
+                        value={worker.last_assessment_at ? fmt(worker.last_assessment_at) : null}
+                        editing={false}
+                        control={null}
+                      />
+                    </>
+                  )}
                 </Card>
 
                 <LanguagesCard workerId={id!} canEdit={canEdit} />
 
                 <DigitalProfileCard workerId={id!} canEdit={canEdit} />
 
+                <CPSCard workerId={id!} />
+
                 {!isEditing && (
                   <Space>
-                    <Button disabled icon={<SafetyCertificateOutlined />}>Матрица компетенций</Button>
-                    <Button disabled>ПИР</Button>
+                    <Button icon={<SafetyCertificateOutlined />} onClick={() => setTab('assessment')}>
+                      Результаты ассессмента
+                    </Button>
+                    <Button
+                      disabled={!worker.department_id}
+                      onClick={() => navigate(`/competencies?tab=marks&dept=${worker.department_id}&worker=${worker.id}`)}
+                    >
+                      Матрица компетенций
+                    </Button>
+                    <Tooltip title="Индивидуальный план развития — в разработке">
+                      <Button disabled>ПИР</Button>
+                    </Tooltip>
                   </Space>
                 )}
               </Space>
+            ),
+          },
+          {
+            key: 'assessment',
+            label: 'Ассессмент',
+            children: (
+              <AssessmentTab
+                workerId={id!}
+                departmentId={worker.department_id}
+                lastAssessmentAt={worker.last_assessment_at}
+              />
             ),
           },
           {

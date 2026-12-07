@@ -3,7 +3,9 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -128,9 +130,22 @@ func (h *Handler) clearRefreshCookie(w http.ResponseWriter) {
 	})
 }
 
+// clientIP returns the caller's address in a form Postgres inet accepts, or
+// "" (stored as NULL). middleware.RealIP has already put the proxy-reported
+// client (X-Real-IP, else the first X-Forwarded-For entry) into RemoteAddr;
+// what is left is the port of a direct connection ("10.0.0.5:51234") — and
+// passing that, or a raw "client, proxy" chain, straight to ::inet made the
+// refresh-token insert fail and the login with it.
 func clientIP(r *http.Request) string {
-	if v := r.Header.Get("X-Forwarded-For"); v != "" {
-		return v
+	addr := strings.TrimSpace(r.RemoteAddr)
+	if i := strings.IndexByte(addr, ','); i >= 0 {
+		addr = strings.TrimSpace(addr[:i])
 	}
-	return r.RemoteAddr
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		addr = host
+	}
+	if ip := net.ParseIP(strings.Trim(addr, "[]")); ip != nil {
+		return ip.String()
+	}
+	return ""
 }

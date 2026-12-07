@@ -365,3 +365,45 @@ export async function upsertScore(
   const r = await client.post<AssessmentScore>(`/assessment-periods/${periodId}/scores`, payload);
   return r.data;
 }
+
+// ── Assessment flow ─────────────────────────────────────────────────────────
+
+/** Whom the caller scores in a campaign, per role, and on which criteria. */
+export async function getMyWorklist(periodId: string): Promise<import('../types').Worklist> {
+  const r = await client.get<import('../types').Worklist>(`/me/assessment-periods/${periodId}/worklist`);
+  return r.data;
+}
+
+/** Cells the caller still has to score — drives the badge and the reminder. */
+export async function getMyAssessmentTodo(): Promise<import('../types').AssessmentTodo> {
+  const r = await client.get<import('../types').AssessmentTodo>('/me/assessment-todo');
+  return r.data;
+}
+
+/** Campaign results for HR review: assessee × criterion with voices. */
+export async function getPeriodResults(periodId: string): Promise<import('../types').PeriodResults> {
+  const r = await client.get<import('../types').PeriodResults>(`/assessment-periods/${periodId}/results`);
+  return r.data;
+}
+
+export async function recomputePeriod(periodId: string): Promise<{ consolidated: number }> {
+  const r = await client.post<{ consolidated: number }>(`/assessment-periods/${periodId}/recompute`);
+  return r.data;
+}
+
+/** A worker's matrix marks by campaign (profile «Ассессмент» tab). */
+export async function getWorkerResults(userId: string): Promise<import('../types').WorkerResult[]> {
+  const r = await client.get<import('../types').WorkerResult[]>(`/assessment-results/workers/${userId}`);
+  return r.data ?? [];
+}
+
+/** The department's people with their latest matrix mark per competency. */
+export async function getDepartmentMarks(
+  deptId: string,
+  includeUnpublished = false,
+): Promise<import('../types').DeptMarksRow[]> {
+  const r = await client.get<import('../types').DeptMarksRow[]>(`/departments/${deptId}/marks`, {
+    params: includeUnpublished ? { include_unpublished: 1 } : undefined,
+  });
+  return r.data ?? [];
+}

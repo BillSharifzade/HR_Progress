@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Button, Drawer, Space, Table, Tag, Tooltip, Typography, message } from 'antd';
+import { Alert, Button, Collapse, Drawer, Space, Table, Tag, Tooltip, Typography, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { CloudSyncOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -9,6 +9,7 @@ import {
   getOneFStatus,
   listOneFRuns,
   triggerOneFSync,
+  type OneFIssue,
   type OneFSyncRun,
 } from '../../api/onef';
 
@@ -41,6 +42,37 @@ const runColumns: ColumnsType<OneFSyncRun> = [
   { title: 'Создано',   dataIndex: 'created_count', width: 90 },
   { title: 'Обновлено', dataIndex: 'updated_count', width: 100 },
   { title: 'Пропущено', dataIndex: 'skipped_count', width: 100 },
+  {
+    title: 'Деактивировано',
+    dataIndex: 'deactivated_count',
+    width: 130,
+    render: (v: number, r) => (
+      <span>
+        {v ?? 0}
+        {r.reactivated_count > 0 && (
+          <Tooltip title="Снова появились в 1Ф — карточки активированы">
+            <Text type="secondary"> · +{r.reactivated_count}</Text>
+          </Tooltip>
+        )}
+      </span>
+    ),
+  },
+  {
+    title: 'Замечания',
+    dataIndex: 'issues',
+    width: 120,
+    render: (v: OneFIssue[] | undefined) => {
+      const errors = (v ?? []).filter((i) => i.severity === 'error').length;
+      const warnings = (v ?? []).filter((i) => i.severity === 'warning').length;
+      if (!errors && !warnings) return <Text type="secondary">—</Text>;
+      return (
+        <Space size={4}>
+          {errors > 0 && <Tag color="red">{errors}</Tag>}
+          {warnings > 0 && <Tag color="orange">{warnings}</Tag>}
+        </Space>
+      );
+    },
+  },
   {
     title: 'Длительность',
     dataIndex: 'duration_ms',
@@ -85,9 +117,16 @@ export function OneFSyncButton() {
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ['onef', 'runs'] });
       qc.invalidateQueries({ queryKey: ['workers'] });
-      messageApi.success(
-        `1F: получено ${res.fetched_count}, создано ${res.created_count}, обновлено ${res.updated_count}, пропущено ${res.skipped_count}`,
-      );
+      const problems = (res.issues ?? []).filter((i) => i.severity !== 'info').length;
+      const text =
+        `1F: получено ${res.fetched_count}, создано ${res.created_count}, обновлено ${res.updated_count}, ` +
+        `деактивировано ${res.deactivated_count ?? 0}, пропущено ${res.skipped_count}`;
+      if (problems > 0) {
+        messageApi.warning(`${text}. Замечаний: ${problems} — см. список ниже`);
+        setOpen(true);
+      } else {
+        messageApi.success(text);
+      }
     },
     onError: (err: { response?: { data?: { error?: { message?: string } } } }) => {
       messageApi.error(err?.response?.data?.error?.message ?? 'Не удалось синхронизироваться с 1F');
@@ -155,6 +194,8 @@ export function OneFSyncButton() {
           </div>
         )}
 
+        {lastRun && (lastRun.issues ?? []).length > 0 && <IssuesPanel issues={lastRun.issues} />}
+
         <Table
           dataSource={runs}
           columns={runColumns}
@@ -166,5 +207,66 @@ export function OneFSyncButton() {
         />
       </Drawer>
     </>
+  );
+}
+
+const SEVERITY: Record<OneFIssue['severity'], { label: string; color: string; hint: string }> = {
+  error: {
+    label: 'Ошибки',
+    color: 'red',
+    hint: 'Карточка не создана и не обновлена — нужно исправить данные в 1Ф или в платформе.',
+  },
+  warning: {
+    label: 'Предупреждения',
+    color: 'orange',
+    hint: 'Карточка синхронизирована, но часть данных не принята, или найден возможный дубль карточки.',
+  },
+  info: {
+    label: 'Для сведения',
+    color: 'blue',
+    hint: 'Деактивации, повторные активации, объединённые дубли и сотрудники без департамента в 1Ф.',
+  },
+};
+
+const issueColumns: ColumnsType<OneFIssue> = [
+  { title: 'Сотрудник', dataIndex: 'full_name', width: 260, render: (v: string) => v || '—' },
+  { title: 'ID в 1Ф', dataIndex: 'one_f_user_id', width: 90, render: (v?: number) => v || '—' },
+  { title: 'Что произошло', dataIndex: 'message' },
+];
+
+/** The last run's problems, grouped by severity: errors and warnings open. */
+function IssuesPanel({ issues }: { issues: OneFIssue[] }) {
+  const order: OneFIssue['severity'][] = ['error', 'warning', 'info'];
+  const groups = order
+    .map((sev) => ({ sev, items: issues.filter((i) => i.severity === sev) }))
+    .filter((g) => g.items.length > 0);
+  return (
+    <div style={{ marginBottom: 16 }}>
+      <Text strong>Замечания последнего запуска</Text>
+      <Collapse
+        size="small"
+        style={{ marginTop: 8 }}
+        defaultActiveKey={groups.filter((g) => g.sev !== 'info').map((g) => g.sev)}
+        items={groups.map((g) => ({
+          key: g.sev,
+          label: (
+            <Space>
+              <Tag color={SEVERITY[g.sev].color}>{g.items.length}</Tag>
+              <span>{SEVERITY[g.sev].label}</span>
+              <Text type="secondary" style={{ fontSize: 12 }}>{SEVERITY[g.sev].hint}</Text>
+            </Space>
+          ),
+          children: (
+            <Table
+              dataSource={g.items}
+              columns={issueColumns}
+              rowKey={(r, i) => `${r.kind}-${r.one_f_user_id}-${i}`}
+              size="small"
+              pagination={g.items.length > 10 ? { pageSize: 10, size: 'small' } : false}
+            />
+          ),
+        }))}
+      />
+    </div>
   );
 }

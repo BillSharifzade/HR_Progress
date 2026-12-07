@@ -182,7 +182,9 @@ func (r *Repository) UpsertProfile(ctx context.Context, userID uuid.UUID, req Up
 			teaching_readiness          = EXCLUDED.teaching_readiness,
 			professional_interests      = EXCLUDED.professional_interests,
 			learning_formats            = EXCLUDED.learning_formats,
-			learning_hours_band         = EXCLUDED.learning_hours_band
+			learning_hours_band         = EXCLUDED.learning_hours_band,
+			-- HR's edit: an import (questionnaire, ЦПС) must not undo it.
+			source                      = 'manual'
 		RETURNING `+profileCols,
 		userID,
 		cleanStrings(req.EducationLevels), blankToNil(req.Institution), blankToNil(req.Specialty),
@@ -319,7 +321,9 @@ func (r *Repository) UpdateWorkExperience(ctx context.Context, id, userID uuid.U
 	e, err := scanExperience(r.pool.QueryRow(ctx, `
 		UPDATE user_work_experience
 		SET company = $3, position = $4, started_on = $5, ended_on = $6,
-		    description = $7, sort_order = COALESCE($8, sort_order)
+		    description = $7, sort_order = COALESCE($8, sort_order),
+		    -- An edited row is HR's now: a re-import must not replace it.
+		    source = 'manual'
 		WHERE id = $1 AND user_id = $2
 		RETURNING `+experienceCols,
 		id, userID, strings.TrimSpace(req.Company), blankToNil(req.Position),
@@ -387,7 +391,8 @@ func (r *Repository) UpsertSurveyAnswer(ctx context.Context, userID uuid.UUID, r
 		ON CONFLICT (user_id, form_key, question_code) DO UPDATE SET
 			question_text = EXCLUDED.question_text,
 			answer_text   = EXCLUDED.answer_text,
-			position      = EXCLUDED.position
+			position      = EXCLUDED.position,
+			source        = 'manual'
 		RETURNING `+surveyCols,
 		userID, formKey, strings.TrimSpace(req.QuestionCode), strings.TrimSpace(req.QuestionText),
 		strings.TrimSpace(req.AnswerText), req.Position,
@@ -400,7 +405,8 @@ func (r *Repository) UpdateSurveyAnswer(ctx context.Context, id, userID uuid.UUI
 	a := &SurveyAnswer{}
 	err := r.pool.QueryRow(ctx, `
 		UPDATE user_survey_answers
-		SET question_text = $3, answer_text = $4, position = COALESCE($5, position)
+		SET question_text = $3, answer_text = $4, position = COALESCE($5, position),
+		    source = 'manual'
 		WHERE id = $1 AND user_id = $2
 		RETURNING `+surveyCols,
 		id, userID, strings.TrimSpace(req.QuestionText), strings.TrimSpace(req.AnswerText), req.Position,

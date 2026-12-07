@@ -34,7 +34,18 @@ type Worker struct {
 	HiredAt         *time.Time `json:"hired_at,omitempty"`
 	Hobbies         *string    `json:"hobbies,omitempty"`
 	IsActive        bool       `json:"is_active"`
-	Roles           []string   `json:"roles"`
+	// DeactivationSource is 'manual' (HR switched the card off) or 'onef'
+	// (the person is no longer in the 1F feed); nil while active.
+	DeactivatedAt      *time.Time `json:"deactivated_at,omitempty"`
+	DeactivationSource *string    `json:"deactivation_source,omitempty"`
+	// FR-TP11: stamped when a campaign the worker took part in is published.
+	LastAssessmentAt     *time.Time `json:"last_assessment_at,omitempty"`
+	LastAssessmentStatus *string    `json:"last_assessment_status,omitempty"`
+	// FR-TP10: heads derived from the org structure (SECTION_HEAD of the
+	// worker's section, DEPT_HEAD of the department), comma-joined.
+	SectionHeadNames *string  `json:"section_head_names,omitempty"`
+	DeptHeadNames    *string  `json:"dept_head_names,omitempty"`
+	Roles            []string `json:"roles"`
 }
 
 type WorkerSummary struct {
@@ -61,6 +72,10 @@ type History struct {
 	Description *string         `json:"description,omitempty"`
 	Meta        json.RawMessage `json:"meta,omitempty"`
 	CreatedAt   time.Time       `json:"created_at"`
+	// Source: 'manual' (entered on the history tab), 'card' / 'onef' (written
+	// by the movement trigger when the card or the 1F sync changed the
+	// placement), 'cps' (imported from the ЦПС file).
+	Source string `json:"source"`
 }
 
 // HistoryMeta is the placement a movement entry describes: where the person sat
@@ -82,6 +97,21 @@ type HistoryMeta struct {
 	GradeID        *uuid.UUID `json:"grade_id,omitempty"`
 	GradeName      *string    `json:"grade_name,omitempty"      validate:"omitempty,max=200"`
 	PositionName   *string    `json:"position_name,omitempty"   validate:"omitempty,max=200"`
+	// DatePrecision: the ЦПС knows some moves only to the year or month
+	// ("year", "month"; absent = a day). Written by cmd/cpsimport and kept by
+	// UpdateHistory while the date stays the same; not taken from the client.
+	DatePrecision *string `json:"date_precision,omitempty"`
+}
+
+// FormatEventDate renders an entry's date as exactly as it is known.
+func FormatEventDate(t time.Time, precision *string) string {
+	switch {
+	case precision != nil && *precision == "year":
+		return t.Format("2006")
+	case precision != nil && *precision == "month":
+		return t.Format("01.2006")
+	}
+	return t.Format("02.01.2006")
 }
 
 // IsEmpty reports whether nothing at all was filled in, in which case the

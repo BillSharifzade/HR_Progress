@@ -60,6 +60,19 @@ def norm(v):
     return re.sub(r"\s+", " ", str(v)).strip()
 
 
+def norm_lines(v):
+    """Like norm, but keeps the line breaks: people list one employer per
+    line, and collapsing them glued the whole list into one entry."""
+    if v is None:
+        return ""
+    lines = (re.sub(r"[ \t\u00a0]+", " ", line).strip() for line in str(v).splitlines())
+    return "\n".join(line for line in lines if line)
+
+
+# Answers whose line breaks carry structure.
+MULTILINE = {"previous_employers"}
+
+
 def main():
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
@@ -87,6 +100,8 @@ def main():
             value = row[idx] if idx < len(row) else None
             if key == "submitted_at":
                 rec[key] = value.isoformat() if hasattr(value, "isoformat") else norm(value)
+            elif key in MULTILINE:
+                rec[key] = norm_lines(value)
             else:
                 rec[key] = norm(value)
         out.append(rec)

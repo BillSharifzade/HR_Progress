@@ -2,6 +2,7 @@ package onef
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -39,7 +41,15 @@ func (r *Repository) FinishRun(ctx context.Context, id uuid.UUID, res SyncResult
 		status = StatusFailed
 		errPtr = &errMsg
 	}
-	_, err := r.pool.Exec(ctx, `
+	issues := res.Issues
+	if issues == nil {
+		issues = []Issue{}
+	}
+	issuesJSON, err := json.Marshal(issues)
+	if err != nil {
+		return err
+	}
+	_, err = r.pool.Exec(ctx, `
 		UPDATE onef_sync_runs SET
 			finished_at = now(),
 			status = $2,
@@ -48,10 +58,14 @@ func (r *Repository) FinishRun(ctx context.Context, id uuid.UUID, res SyncResult
 			updated_count = $5,
 			skipped_count = $6,
 			error_message = $7,
-			duration_ms = $8
+			duration_ms = $8,
+			deactivated_count = $9,
+			reactivated_count = $10,
+			issues = $11
 		WHERE id = $1`,
 		id, status, res.FetchedCount, res.CreatedCount, res.UpdatedCount,
 		res.SkippedCount, errPtr, res.DurationMS,
+		res.DeactivatedCount, res.ReactivatedCount, issuesJSON,
 	)
 	return err
 }
@@ -63,7 +77,7 @@ func (r *Repository) ListRuns(ctx context.Context, limit int) ([]SyncRun, error)
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, started_at, finished_at, triggered_by, trigger_kind,
 		       status, fetched_count, created_count, updated_count, skipped_count,
-		       error_message, duration_ms
+		       error_message, duration_ms, deactivated_count, reactivated_count, issues
 		FROM onef_sync_runs
 		ORDER BY started_at DESC
 		LIMIT $1`, limit)
@@ -74,10 +88,17 @@ func (r *Repository) ListRuns(ctx context.Context, limit int) ([]SyncRun, error)
 	var out []SyncRun
 	for rows.Next() {
 		var s SyncRun
+		var issues []byte
 		if err := rows.Scan(&s.ID, &s.StartedAt, &s.FinishedAt, &s.TriggeredBy,
 			&s.TriggerKind, &s.Status, &s.FetchedCount, &s.CreatedCount,
-			&s.UpdatedCount, &s.SkippedCount, &s.ErrorMessage, &s.DurationMS); err != nil {
+			&s.UpdatedCount, &s.SkippedCount, &s.ErrorMessage, &s.DurationMS,
+			&s.DeactivatedCount, &s.ReactivatedCount, &issues); err != nil {
 			return nil, err
+		}
+		s.Issues = []Issue{}
+		if len(issues) > 0 {
+			// Display data: an unreadable blob must not take the whole list down.
+			_ = json.Unmarshal(issues, &s.Issues)
 		}
 		out = append(out, s)
 	}
@@ -245,15 +266,16 @@ func (r *Repository) GradeIDByLevel(ctx context.Context, level int) (*uuid.UUID,
 type UserMatch struct {
 	ID       uuid.UUID
 	Username string
+	FullName string
 }
 
 func (r *Repository) FindByOneFUserID(ctx context.Context, oneFUserID int64) (*UserMatch, error) {
 	var m UserMatch
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, username FROM users
+		SELECT id, username, full_name FROM users
 		WHERE deleted_at IS NULL AND one_f_user_id = $1`,
 		oneFUserID,
-	).Scan(&m.ID, &m.Username)
+	).Scan(&m.ID, &m.Username, &m.FullName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -275,20 +297,31 @@ func (r *Repository) UsernameExists(ctx context.Context, username string) (bool,
 
 // CreateWorkerInput is what InsertWorker needs to materialize a row.
 type CreateWorkerInput struct {
-	Username           string
-	PasswordHash       string
-	FullName           string
-	Email              *string
-	PhoneNumber        *string
-	BirthDate          *time.Time
-	HiredAt            *time.Time
-	DepartmentID       *uuid.UUID
-	SectionID          *uuid.UUID
-	GradeID            *uuid.UUID
-	Position           *string
-	OneFUserID         int64
-	OneFManagerUserID  *int64
-	OneFIsManager      bool
+	Username          string
+	PasswordHash      string
+	FullName          string
+	Email             *string
+	PhoneNumber       *string
+	BirthDate         *time.Time
+	HiredAt           *time.Time
+	DepartmentID      *uuid.UUID
+	SectionID         *uuid.UUID
+	GradeID           *uuid.UUID
+	Position          *string
+	OneFUserID        int64
+	OneFManagerUserID *int64
+	OneFIsManager     bool
+}
+
+// ErrEmailTaken reports that the email 1F sent is already held by another
+// card. The callers retry without it: losing one contact field is far better
+// than the whole person silently failing to sync, which is what used to happen
+// (1F has carried the same address on up to three different people).
+var ErrEmailTaken = errors.New("email already belongs to another user")
+
+func isEmailConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "users_email_uniq"
 }
 
 func (r *Repository) InsertWorker(ctx context.Context, in CreateWorkerInput) (uuid.UUID, error) {
@@ -313,13 +346,18 @@ func (r *Repository) InsertWorker(ctx context.Context, in CreateWorkerInput) (uu
 		in.DepartmentID, in.SectionID, in.GradeID, in.Position,
 		in.OneFUserID, in.OneFManagerUserID, in.OneFIsManager,
 	).Scan(&id)
+	if isEmailConflict(err) {
+		return uuid.Nil, ErrEmailTaken
+	}
 	return id, err
 }
 
-// UpdateWorkerInput is the subset of fields 1F is allowed to overwrite.
 type UpdateWorkerInput struct {
-	FullName          string
-	Email             *string
+	FullName string
+	Email    *string
+	// KeepEmail leaves the stored email untouched — the retry path after 1F
+	// sent an address another card already holds.
+	KeepEmail         bool
 	PhoneNumber       *string
 	BirthDate         *time.Time
 	HiredAt           *time.Time
@@ -331,13 +369,33 @@ type UpdateWorkerInput struct {
 	GradeID           *uuid.UUID // overwritten only when current grade is NULL (preserve HR-set grades)
 }
 
-func (r *Repository) UpdateWorker(ctx context.Context, id uuid.UUID, in UpdateWorkerInput) error {
+// UpdateWorker applies 1F's view of a person and reports whether the call
+// brought back a card the sync itself had deactivated. Cards HR switched off
+// by hand (deactivation_source = 'manual') stay off.
+//
+// It runs in a transaction only to scope `hrprogress.change_source`, which the
+// movement-history trigger (migration 0018) reads to attribute any department
+// / section / position change it records to the 1F sync.
+func (r *Repository) UpdateWorker(ctx context.Context, id uuid.UUID, in UpdateWorkerInput) (reactivated bool, err error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `SELECT set_config('hrprogress.change_source', 'onef', true)`); err != nil {
+		return false, err
+	}
 	// Grade is the only field 1F owns "conditionally": only fill if local is NULL,
 	// so an HR admin's manual grade assignment survives subsequent polls.
-	_, err := r.pool.Exec(ctx, `
+	err = tx.QueryRow(ctx, `
+		WITH prev AS (
+		  SELECT NOT is_active AND deactivation_source IS NOT DISTINCT FROM 'onef' AS revived
+		    FROM users WHERE id = $1
+		)
 		UPDATE users SET
 			full_name             = $2,
-			email                 = $3,
+			email                 = CASE WHEN $13 THEN email ELSE $3 END,
 			phone_number          = $4,
 			birth_date            = $5,
 			hired_at              = $6,
@@ -347,14 +405,97 @@ func (r *Repository) UpdateWorker(ctx context.Context, id uuid.UUID, in UpdateWo
 			one_f_manager_user_id = $10,
 			one_f_is_manager      = $11,
 			grade_id              = COALESCE(grade_id, $12),
-			last_synced_at        = now()
-		WHERE id = $1 AND deleted_at IS NULL`,
+			last_synced_at        = now(),
+			is_active             = is_active OR deactivation_source = 'onef',
+			deactivated_at        = CASE WHEN deactivation_source = 'onef' THEN NULL ELSE deactivated_at END,
+			deactivation_source   = CASE WHEN deactivation_source = 'onef' THEN NULL ELSE deactivation_source END
+		WHERE id = $1 AND deleted_at IS NULL
+		RETURNING (SELECT revived FROM prev)`,
 		id,
 		in.FullName, in.Email, in.PhoneNumber, in.BirthDate, in.HiredAt,
 		in.DepartmentID, in.SectionID, in.Position,
-		in.OneFManagerUserID, in.OneFIsManager, in.GradeID,
-	)
-	return err
+		in.OneFManagerUserID, in.OneFIsManager, in.GradeID, in.KeepEmail,
+	).Scan(&reactivated)
+	if isEmailConflict(err) {
+		return false, ErrEmailTaken
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return reactivated, nil
+}
+
+// DeactivatedUser is a card the sync switched off.
+type DeactivatedUser struct {
+	OneFUserID int64
+	FullName   string
+}
+
+// DeactivateAbsent switches off every active 1F-linked card whose UserID is
+// not in `keep` — the people 1F no longer lists, i.e. who have left. Nothing is
+// deleted: the card, its history and its assessments stay, it just stops being
+// active, and it comes back by itself if the person reappears in 1F.
+//
+// Cards created by HR (one_f_user_id NULL — interns, people missing from 1F)
+// are never touched.
+//
+// `maxShare` is a safety valve against a truncated or broken feed: when more
+// than that share of the active 1F-linked cards would go, nothing is changed
+// and guardTripped is returned so the run can say so.
+func (r *Repository) DeactivateAbsent(ctx context.Context, keep []int64, maxShare float64, minAllowed int) (out []DeactivatedUser, wouldDeactivate int, guardTripped bool, err error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer tx.Rollback(ctx)
+
+	var active int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE is_active),
+		       count(*) FILTER (WHERE is_active AND NOT (one_f_user_id = ANY($1::bigint[])))
+		  FROM users
+		 WHERE deleted_at IS NULL AND one_f_user_id IS NOT NULL`, keep,
+	).Scan(&active, &wouldDeactivate); err != nil {
+		return nil, 0, false, err
+	}
+	if wouldDeactivate == 0 {
+		return nil, 0, false, nil
+	}
+	if wouldDeactivate > minAllowed && float64(wouldDeactivate) > maxShare*float64(active) {
+		return nil, wouldDeactivate, true, nil
+	}
+
+	rows, err := tx.Query(ctx, `
+		UPDATE users SET
+			is_active           = false,
+			deactivated_at      = now(),
+			deactivation_source = 'onef'
+		 WHERE deleted_at IS NULL AND is_active
+		   AND one_f_user_id IS NOT NULL
+		   AND NOT (one_f_user_id = ANY($1::bigint[]))
+		RETURNING one_f_user_id, full_name`, keep)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	for rows.Next() {
+		var d DeactivatedUser
+		if err := rows.Scan(&d.OneFUserID, &d.FullName); err != nil {
+			rows.Close()
+			return nil, 0, false, err
+		}
+		out = append(out, d)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, 0, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, 0, false, err
+	}
+	return out, wouldDeactivate, false, nil
 }
 
 // --- role grants (idempotent) ---

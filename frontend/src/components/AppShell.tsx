@@ -22,7 +22,7 @@ import { useAuth } from '../auth/useAuth';
 import { useThemeMode } from '../theme/ThemeContext';
 import { ThemeToggle } from './ThemeToggle';
 import { ActivePeriodNotifier } from './ActivePeriodBanner';
-import { listMyAssessmentPeriods } from '../api/competency';
+import { getMyAssessmentTodo, listMyAssessmentPeriods } from '../api/competency';
 
 const { Sider, Content } = Layout;
 
@@ -41,18 +41,31 @@ export function AppShell({ children }: { children: ReactNode }) {
     queryFn: listMyAssessmentPeriods,
     enabled: !!user,
   });
-  const activePeriodCount = myPeriods.filter(p => p.is_active).length;
+  // People the user still has to score, across campaigns collecting marks.
+  const { data: todo } = useQuery({
+    queryKey: ['assessment-todo'],
+    queryFn: getMyAssessmentTodo,
+    enabled: !!user,
+    refetchInterval: 5 * 60_000,
+  });
+  const pendingPeople = (todo?.periods ?? []).reduce((n, p) => n + p.pending_employees, 0);
+  const isEvaluator = myPeriods.length > 0;
 
+  // «Оценка сотрудников» — marks the user GIVES (evaluator work queue);
+  // «Мои результаты» — marks the user RECEIVED.
   const assessmentsLabel = (
     <Link to="/assessments">
-      <Badge
-        count={activePeriodCount}
-        size="small"
-        offset={[10, 0]}
-        styles={{ indicator: { boxShadow: 'none' } }}
-      >
-        <span>Мои оценки</span>
-      </Badge>
+      <Tooltip title={pendingPeople > 0 ? `Ожидают вашей оценки: ${pendingPeople}` : undefined} placement="right">
+        <Badge
+          count={pendingPeople}
+          overflowCount={99}
+          size="small"
+          offset={[10, 0]}
+          styles={{ indicator: { boxShadow: 'none' } }}
+        >
+          <span>Оценка сотрудников</span>
+        </Badge>
+      </Tooltip>
     </Link>
   );
 
@@ -73,7 +86,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     : [
         { key: '/workers', icon: <TeamOutlined />, label: <Link to="/workers">Сотрудники</Link> },
         { key: '/competencies', icon: <AppstoreOutlined />, label: <Link to="/competencies">Компетенции</Link> },
-        { key: '/assessments', icon: <RiseOutlined />, label: assessmentsLabel },
+        ...(isEvaluator ? [{ key: '/assessments', icon: <RiseOutlined />, label: assessmentsLabel }] : []),
         { key: '/my-results', icon: <BarChartOutlined />, label: <Link to="/my-results">Мои результаты</Link> },
         { key: '/development', icon: <RiseOutlined />, label: 'Развитие', disabled: true },
       ];

@@ -34,7 +34,16 @@ SELECT
     u.section_id,   s.name,
     u.grade_id,     g.name, g.level,
     u.position_id,  p.name, u.position,
-    u.specialization, u.telegram_id, u.hired_at, u.hobbies, u.is_active
+    u.specialization, u.telegram_id, u.hired_at, u.hobbies, u.is_active,
+    u.deactivated_at, u.deactivation_source, u.last_assessment_at, u.last_assessment_status,
+    (SELECT string_agg(h.full_name, ', ' ORDER BY h.full_name)
+       FROM user_roles ur JOIN users h ON h.id = ur.user_id AND h.deleted_at IS NULL AND h.is_active
+      WHERE ur.role = 'SECTION_HEAD' AND u.section_id IS NOT NULL
+        AND ur.scope_section_id = u.section_id AND h.id <> u.id),
+    (SELECT string_agg(h.full_name, ', ' ORDER BY h.full_name)
+       FROM user_roles ur JOIN users h ON h.id = ur.user_id AND h.deleted_at IS NULL AND h.is_active
+      WHERE ur.role = 'DEPT_HEAD' AND u.department_id IS NOT NULL
+        AND ur.scope_department_id = u.department_id AND h.id <> u.id)
 FROM users u
 LEFT JOIN departments d ON d.id = u.department_id AND d.deleted_at IS NULL
 LEFT JOIN sections    s ON s.id = u.section_id    AND s.deleted_at IS NULL
@@ -53,6 +62,8 @@ func scanWorker(row pgx.Row) (*Worker, error) {
 		&w.GradeID, &w.GradeName, &w.GradeLevel,
 		&w.PositionID, &w.PositionName, &w.Position,
 		&w.Specialization, &w.TelegramID, &w.HiredAt, &w.Hobbies, &w.IsActive,
+		&w.DeactivatedAt, &w.DeactivationSource, &w.LastAssessmentAt, &w.LastAssessmentStatus,
+		&w.SectionHeadNames, &w.DeptHeadNames,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -169,22 +180,23 @@ func (r *Repository) ListHistory(ctx context.Context, userID uuid.UUID) ([]Histo
 	defer rows.Close()
 	var out []History
 	for rows.Next() {
-		var h History
-		if err := rows.Scan(&h.ID, &h.UserID, &h.EventKind, &h.EventDate,
-			&h.Title, &h.Description, &h.Meta, &h.CreatedAt); err != nil {
+		// The same scan as the single-row reads, so the two cannot drift
+		// apart from historyCols again.
+		h, err := scanHistory(rows)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, h)
+		out = append(out, *h)
 	}
 	return out, rows.Err()
 }
 
-const historyCols = `id, user_id, event_kind::text, event_date, title, description, meta, created_at`
+const historyCols = `id, user_id, event_kind::text, event_date, title, description, meta, created_at, source`
 
 func scanHistory(row pgx.Row) (*History, error) {
 	h := &History{}
 	err := row.Scan(&h.ID, &h.UserID, &h.EventKind, &h.EventDate,
-		&h.Title, &h.Description, &h.Meta, &h.CreatedAt)
+		&h.Title, &h.Description, &h.Meta, &h.CreatedAt, &h.Source)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -215,7 +227,17 @@ func (r *Repository) UpdateHistory(ctx context.Context, id, userID uuid.UUID, re
 	return scanHistory(r.pool.QueryRow(ctx, `
 		UPDATE user_history
 		SET event_kind = $3::history_event_kind, event_date = $4, title = $5,
-		    description = $6, meta = $7
+		    description = $6,
+		    -- The ЦПС records some dates only to the year or month. The form
+		    -- does not send that back, so it is kept while the date stays the
+		    -- same; a date HR picks anew is a day.
+		    meta = CASE WHEN user_history.event_date = $4 AND user_history.meta ? 'date_precision'
+		                THEN COALESCE($7::jsonb, '{}'::jsonb)
+		                     || jsonb_build_object('date_precision', user_history.meta->>'date_precision')
+		                ELSE $7::jsonb END,
+		    -- An entry HR corrected is HR's: re-importing the ЦПС replaces only
+		    -- its own untouched entries.
+		    source = 'manual'
 		WHERE id = $1 AND user_id = $2
 		RETURNING `+historyCols,
 		id, userID, req.EventKind, eventDate, strings.TrimSpace(req.Title),
@@ -748,7 +770,7 @@ func (r *Repository) AssignDerivedRoles(ctx context.Context, userID uuid.UUID) e
 	return nil
 }
 
-func (r *Repository) Update(ctx context.Context, id uuid.UUID, req UpdateWorkerRequest) (*Worker, error) {
+func (r *Repository) Update(ctx context.Context, id uuid.UUID, req UpdateWorkerRequest, actorID uuid.UUID) (*Worker, error) {
 	birthDate, err := parseDate(req.BirthDate)
 	if err != nil {
 		return nil, err
@@ -757,7 +779,20 @@ func (r *Repository) Update(ctx context.Context, id uuid.UUID, req UpdateWorkerR
 	if err != nil {
 		return nil, err
 	}
-	tag, err := r.pool.Exec(ctx, `
+	// The transaction scopes the actor for the movement-history trigger
+	// (migration 0018): a department / section / grade / position change made
+	// here is recorded in «История перемещений» with who made it.
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx,
+		`SELECT set_config('hrprogress.change_source', 'card', true),
+		        set_config('hrprogress.actor_id', $1, true)`, actorID.String()); err != nil {
+		return nil, err
+	}
+	tag, err := tx.Exec(ctx, `
 		UPDATE users SET
 			full_name=$1, email=$2, personnel_number=$3, birth_date=$4,
 			department_id=$5, section_id=$6, grade_id=$7, position=$8,
@@ -773,6 +808,9 @@ func (r *Repository) Update(ctx context.Context, id uuid.UUID, req UpdateWorkerR
 	}
 	if tag.RowsAffected() == 0 {
 		return nil, ErrNotFound
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
 	}
 	if err := r.AssignDerivedRoles(ctx, id); err != nil {
 		return nil, fmt.Errorf("derive roles: %w", err)
@@ -908,9 +946,16 @@ func (r *Repository) ResetPassword(ctx context.Context, userID uuid.UUID, hash s
 	return username, err
 }
 
+// SetActive is HR's manual switch. Deactivating records the source as
+// 'manual', which tells the 1F sync never to reactivate the card on its own;
+// activating clears it either way.
 func (r *Repository) SetActive(ctx context.Context, id uuid.UUID, active bool) error {
-	tag, err := r.pool.Exec(ctx,
-		`UPDATE users SET is_active=$1 WHERE id=$2 AND deleted_at IS NULL`, active, id)
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE users SET
+			is_active           = $1,
+			deactivated_at      = CASE WHEN $1 THEN NULL WHEN is_active THEN now() ELSE deactivated_at END,
+			deactivation_source = CASE WHEN $1 THEN NULL ELSE 'manual' END
+		WHERE id=$2 AND deleted_at IS NULL`, active, id)
 	if err != nil {
 		return err
 	}

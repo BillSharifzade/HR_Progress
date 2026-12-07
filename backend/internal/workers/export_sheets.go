@@ -727,9 +727,15 @@ func buildHistorySheet(c *buildCtx) (string, int, error) {
 			// The placement is a snapshot taken when the movement was recorded,
 			// so it is read off the entry rather than off the worker's card.
 			m := h.MetaFields()
+			// A date known only to the year or month is written as text
+			// ("2018", "05.2017"): as a date it would read as 1 January.
+			date := dateVal(&eventDate)
+			if m.DatePrecision != nil && *m.DatePrecision != "day" {
+				date = FormatEventDate(eventDate, m.DatePrecision)
+			}
 			s.addRow(c.bands[i], append(idVals(i+1, w),
 				labelOr(historyKindLabels, h.EventKind),
-				dateVal(&eventDate),
+				date,
 				str(m.CompanyName), str(m.DepartmentName), str(m.SectionName),
 				str(m.GradeName), str(m.PositionName),
 				text(h.Title), str(h.Description),

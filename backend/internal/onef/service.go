@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"hrprogress/internal/accounts"
 	"hrprogress/internal/auth"
 	"hrprogress/internal/workers"
 )
@@ -19,14 +20,15 @@ type Service struct {
 	repo        *Repository
 	client      *Client
 	workersRepo *workers.Repository
+	merger      *accounts.Merger // nil: duplicate cards are left alone
 	log         *slog.Logger
 
 	mu      sync.Mutex // serialize concurrent RunSync calls (manual + cron overlap)
 	running bool
 }
 
-func NewService(repo *Repository, client *Client, workersRepo *workers.Repository, log *slog.Logger) *Service {
-	return &Service{repo: repo, client: client, workersRepo: workersRepo, log: log}
+func NewService(repo *Repository, client *Client, workersRepo *workers.Repository, merger *accounts.Merger, log *slog.Logger) *Service {
+	return &Service{repo: repo, client: client, workersRepo: workersRepo, merger: merger, log: log}
 }
 
 // Configured reports whether the underlying 1F client has a base URL.
@@ -70,6 +72,11 @@ func (s *Service) RunSync(ctx context.Context, trigger string, triggeredBy *uuid
 	}
 	res.FetchedCount = len(users)
 
+	// keep: every 1F UserID whose card should stay active. A person listed in
+	// 1F with a blank department stays — that is a data gap upstream, not a
+	// dismissal. A person now in an ignored department does not: they have
+	// left the part of the holding this platform covers.
+	keep := make([]int64, 0, len(users))
 	for _, u := range users {
 		if u.UserID <= 0 {
 			res.SkippedCount++
@@ -82,9 +89,24 @@ func (s *Service) RunSync(ctx context.Context, trigger string, triggeredBy *uuid
 			res.SkippedCount++
 			continue
 		}
-		action, err := s.reconcileOne(ctx, u)
+		keep = append(keep, u.UserID)
+		action, issues, err := s.reconcileOne(ctx, u)
+		res.Issues = append(res.Issues, issues...)
 		if err != nil {
 			res.SkippedCount++
+			if errors.Is(err, errMissingDepartment) {
+				res.Issues = append(res.Issues, Issue{
+					OneFUserID: u.UserID, FullName: displayName(u),
+					Kind: IssueMissingDepartment, Severity: "info",
+					Message: "В 1Ф не указан департамент — запись пропущена",
+				})
+				continue
+			}
+			res.Issues = append(res.Issues, Issue{
+				OneFUserID: u.UserID, FullName: displayName(u),
+				Kind: IssueFailed, Severity: "error",
+				Message: err.Error(),
+			})
 			s.log.Error("1F reconcile failed",
 				slog.Int64("one_f_user_id", u.UserID),
 				slog.String("err", err.Error()))
@@ -93,12 +115,52 @@ func (s *Service) RunSync(ctx context.Context, trigger string, triggeredBy *uuid
 		switch action {
 		case "created":
 			res.CreatedCount++
-		case "updated":
+		case "reactivated":
+			res.ReactivatedCount++
 			res.UpdatedCount++
-		case "noop":
-			// updated counter still bumps so admins see activity
+			res.Issues = append(res.Issues, Issue{
+				OneFUserID: u.UserID, FullName: displayName(u),
+				Kind: IssueReactivated, Severity: "info",
+				Message: "Снова есть в 1Ф — карточка активирована",
+			})
+		default:
 			res.UpdatedCount++
 		}
+	}
+
+	// Only a feed that actually returned people may switch cards off; an empty
+	// array is far more likely an upstream fault than everyone resigning.
+	if len(keep) > 0 {
+		gone, would, tripped, err := s.repo.DeactivateAbsent(ctx, keep, maxDeactivateShare, minDeactivateAlways)
+		switch {
+		case err != nil:
+			s.log.Error("1F deactivate absent", slog.String("err", err.Error()))
+			res.Issues = append(res.Issues, Issue{
+				Kind: IssueFailed, Severity: "error",
+				Message: "Не удалось деактивировать отсутствующих в 1Ф: " + err.Error(),
+			})
+		case tripped:
+			res.Issues = append(res.Issues, Issue{
+				Kind: IssueDeactivationGuard, Severity: "warning",
+				Message: fmt.Sprintf("В 1Ф отсутствуют %d активных сотрудников — больше допустимой доли (%.0f%%). "+
+					"Деактивация не выполнена: проверьте выгрузку 1Ф.", would, maxDeactivateShare*100),
+			})
+		default:
+			res.DeactivatedCount = len(gone)
+			for _, d := range gone {
+				res.Issues = append(res.Issues, Issue{
+					OneFUserID: d.OneFUserID, FullName: d.FullName,
+					Kind: IssueDeactivated, Severity: "info",
+					Message: "Нет в 1Ф (или переведён в департамент вне платформы) — карточка деактивирована, история сохранена",
+				})
+			}
+		}
+	}
+
+	// With the feed applied, cards made outside 1F that turn out to be one of
+	// its people are merged into the 1F card.
+	if s.merger != nil {
+		res.Issues = append(res.Issues, s.mergeDuplicates(ctx)...)
 	}
 
 	res.DurationMS = int(time.Since(started).Milliseconds())
@@ -109,40 +171,105 @@ func (s *Service) RunSync(ctx context.Context, trigger string, triggeredBy *uuid
 	return &res, nil
 }
 
-// reconcileOne returns "created" | "updated" on success.
-func (s *Service) reconcileOne(ctx context.Context, u OneFUser) (string, error) {
+// mergeDuplicates runs the duplicate-card merge and reports it as run issues.
+// A failure here never fails the sync: the feed itself was applied.
+func (s *Service) mergeDuplicates(ctx context.Context) []Issue {
+	rep, err := s.merger.Run(ctx, true)
+	if err != nil {
+		s.log.Error("1F merge duplicates", slog.String("err", err.Error()))
+		return []Issue{{Kind: IssueFailed, Severity: "error",
+			Message: "Не удалось проверить дубли карточек: " + err.Error()}}
+	}
+	var issues []Issue
+	for _, r := range rep.Merged {
+		basis := "совпадает телефон"
+		if r.Basis == accounts.BasisName {
+			basis = fmt.Sprintf("ФИО совпадает на %.0f%% в том же департаменте", r.Score*100)
+		}
+		msg := fmt.Sprintf("Объединена с карточкой «%s» (логин %s), созданной вне 1Ф: %s. Данные перенесены, запись — в истории сотрудника",
+			r.Dup.FullName, r.Dup.Username, basis)
+		if r.LoginMoved {
+			msg += fmt.Sprintf("; вход по логину %s сохранён", r.Dup.Username)
+		}
+		issues = append(issues, Issue{OneFUserID: derefInt64(r.Keep.OneFUserID), FullName: r.Keep.FullName,
+			Kind: IssueMerged, Severity: "info", Message: msg})
+		s.log.Info("1F merged duplicate card", slog.String("dup", r.Dup.ID.String()), slog.String("keep", r.Keep.ID.String()))
+	}
+	for _, f := range rep.Failed {
+		issues = append(issues, Issue{OneFUserID: derefInt64(f.Keep.OneFUserID), FullName: f.Keep.FullName,
+			Kind: IssueFailed, Severity: "error",
+			Message: fmt.Sprintf("Не удалось объединить с карточкой «%s»: %s", f.Dup.FullName, f.Err)})
+	}
+	for _, sp := range rep.Suspects {
+		issues = append(issues, Issue{FullName: sp.Dup.FullName, Kind: IssueDuplicateSuspect, Severity: "warning",
+			Message: "Возможный дубль карточки (нет в 1Ф): " + sp.Reason})
+	}
+	return issues
+}
+
+func derefInt64(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// Deactivation safety valve: never switch off more than this share of the
+// active 1F-linked cards in one run, unless it is only a handful of people.
+const (
+	maxDeactivateShare  = 0.15
+	minDeactivateAlways = 5
+)
+
+var errMissingDepartment = errors.New("missing Department")
+
+func displayName(u OneFUser) string {
+	if n := strings.TrimSpace(u.DisplayName); n != "" {
+		return n
+	}
+	return strings.TrimSpace(u.LastName + " " + u.FirstName)
+}
+
+// reconcileOne returns "created" | "updated" | "reactivated" on success, plus
+// any non-fatal findings for the run's issue list.
+func (s *Service) reconcileOne(ctx context.Context, u OneFUser) (string, []Issue, error) {
+	var issues []Issue
 	// Resolve dept + section (auto-create on first sight).
 	deptName := strings.TrimSpace(u.Department)
 	if deptName == "" {
-		return "", errors.New("missing Department")
+		return "", nil, errMissingDepartment
 	}
 	deptID, err := s.repo.FindOrCreateDepartment(ctx, deptName)
 	if err != nil {
-		return "", fmt.Errorf("dept %q: %w", deptName, err)
+		return "", nil, fmt.Errorf("dept %q: %w", deptName, err)
 	}
 
 	var sectionIDPtr *uuid.UUID
 	if otdel := strings.TrimSpace(u.Otdel); otdel != "" {
 		sid, err := s.repo.FindOrCreateSection(ctx, deptID, otdel)
 		if err != nil {
-			return "", fmt.Errorf("section %q: %w", otdel, err)
+			return "", nil, fmt.Errorf("section %q: %w", otdel, err)
 		}
 		sectionIDPtr = &sid
 	}
 
 	gradeID, err := s.repo.GradeIDByLevel(ctx, InferGradeLevel(u.Dolzhnost))
 	if err != nil {
-		return "", fmt.Errorf("grade lookup: %w", err)
+		return "", nil, fmt.Errorf("grade lookup: %w", err)
 	}
 
 	birthDate := parseISODate(u.BirthDate)
 	hiredAt := parseDottedDate(u.DateHired)
-	fullName := strings.TrimSpace(u.DisplayName)
-	if fullName == "" {
-		fullName = strings.TrimSpace(u.LastName + " " + u.FirstName)
-	}
+	fullName := displayName(u)
 
-	emailPtr := optionalString(u.Email)
+	emailPtr, emailOK := normalizeEmail(u.Email)
+	if !emailOK {
+		issues = append(issues, Issue{
+			OneFUserID: u.UserID, FullName: fullName,
+			Kind: IssueEmailInvalid, Severity: "warning",
+			Message: fmt.Sprintf("Некорректный email в 1Ф («%s») — не сохранён", strings.TrimSpace(u.Email)),
+		})
+	}
 	phonePtr := optionalString(u.PhoneNumber)
 	positionPtr := optionalString(u.Dolzhnost)
 	var managerPtr *int64
@@ -152,9 +279,18 @@ func (s *Service) reconcileOne(ctx context.Context, u OneFUser) (string, error) 
 	}
 	deptIDPtr := &deptID
 
+	emailConflict := func() Issue {
+		return Issue{
+			OneFUserID: u.UserID, FullName: fullName,
+			Kind: IssueEmailConflict, Severity: "warning",
+			Message: fmt.Sprintf("Email %s в 1Ф указан и у другого сотрудника — карточка синхронизирована без него. "+
+				"Исправьте email в 1Ф.", *emailPtr),
+		}
+	}
+
 	match, err := s.repo.FindByOneFUserID(ctx, u.UserID)
 	if err != nil {
-		return "", fmt.Errorf("lookup: %w", err)
+		return "", nil, fmt.Errorf("lookup: %w", err)
 	}
 
 	var userID uuid.UUID
@@ -162,17 +298,17 @@ func (s *Service) reconcileOne(ctx context.Context, u OneFUser) (string, error) 
 	if match == nil {
 		username, err := s.uniqueUsername(ctx, fullName)
 		if err != nil {
-			return "", fmt.Errorf("username: %w", err)
+			return "", nil, fmt.Errorf("username: %w", err)
 		}
 		pwd, err := auth.GenerateTempPassword()
 		if err != nil {
-			return "", fmt.Errorf("password gen: %w", err)
+			return "", nil, fmt.Errorf("password gen: %w", err)
 		}
 		hash, err := auth.HashPassword(pwd)
 		if err != nil {
-			return "", fmt.Errorf("password hash: %w", err)
+			return "", nil, fmt.Errorf("password hash: %w", err)
 		}
-		userID, err = s.repo.InsertWorker(ctx, CreateWorkerInput{
+		in := CreateWorkerInput{
 			Username:          username,
 			PasswordHash:      hash,
 			FullName:          fullName,
@@ -187,13 +323,19 @@ func (s *Service) reconcileOne(ctx context.Context, u OneFUser) (string, error) 
 			OneFUserID:        u.UserID,
 			OneFManagerUserID: managerPtr,
 			OneFIsManager:     u.IsManager == 1,
-		})
+		}
+		userID, err = s.repo.InsertWorker(ctx, in)
+		if errors.Is(err, ErrEmailTaken) {
+			issues = append(issues, emailConflict())
+			in.Email = nil
+			userID, err = s.repo.InsertWorker(ctx, in)
+		}
 		if err != nil {
-			return "", fmt.Errorf("insert: %w", err)
+			return "", issues, fmt.Errorf("insert: %w", err)
 		}
 		action = "created"
 	} else {
-		err := s.repo.UpdateWorker(ctx, match.ID, UpdateWorkerInput{
+		in := UpdateWorkerInput{
 			FullName:          fullName,
 			Email:             emailPtr,
 			PhoneNumber:       phonePtr,
@@ -205,12 +347,21 @@ func (s *Service) reconcileOne(ctx context.Context, u OneFUser) (string, error) 
 			OneFManagerUserID: managerPtr,
 			OneFIsManager:     u.IsManager == 1,
 			GradeID:           gradeID,
-		})
+		}
+		reactivated, err := s.repo.UpdateWorker(ctx, match.ID, in)
+		if errors.Is(err, ErrEmailTaken) {
+			issues = append(issues, emailConflict())
+			in.KeepEmail = true
+			reactivated, err = s.repo.UpdateWorker(ctx, match.ID, in)
+		}
 		if err != nil {
-			return "", fmt.Errorf("update: %w", err)
+			return "", issues, fmt.Errorf("update: %w", err)
 		}
 		userID = match.ID
 		action = "updated"
+		if reactivated {
+			action = "reactivated"
+		}
 	}
 
 	// Manager role derivation:
@@ -233,7 +384,7 @@ func (s *Service) reconcileOne(ctx context.Context, u OneFUser) (string, error) 
 		}
 	}
 
-	return action, nil
+	return action, issues, nil
 }
 
 func (s *Service) ListRuns(ctx context.Context, limit int) ([]SyncRun, error) {
@@ -272,6 +423,23 @@ func parseDottedDate(s string) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+// normalizeEmail turns 1F's email field into something safe to store. 1F
+// uses "-" and blanks as placeholders, and a placeholder that reaches the
+// unique index locks the next person who carries the same one out of the sync
+// entirely (that is exactly what happened to two employees). ok=false flags a
+// non-empty value that was dropped, so the run can report it.
+func normalizeEmail(raw string) (email *string, ok bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return nil, true
+	}
+	at := strings.Index(v, "@")
+	if at <= 0 || at == len(v)-1 || strings.ContainsAny(v, " \t,;") || strings.Count(v, "@") != 1 {
+		return nil, false
+	}
+	return &v, true
 }
 
 func optionalString(s string) *string {

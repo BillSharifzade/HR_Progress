@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 
+	"hrprogress/internal/accounts"
 	"hrprogress/internal/audit"
 	"hrprogress/internal/auth"
 	"hrprogress/internal/competency"
@@ -72,6 +73,19 @@ func main() {
 	compSvc := competency.NewService(compRepo)
 	compHandler := competency.NewHandler(compSvc)
 
+	// Matrix marks are derived from the raw marks; re-derive them so a change
+	// of the consolidation rule (or a missed recompute) never lingers.
+	{
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		periods, marks, err := compRepo.RecomputeAll(ctx)
+		cancel()
+		if err != nil {
+			log.Error("recompute assessment marks", slog.String("err", err.Error()))
+		} else {
+			log.Info("assessment marks recomputed", slog.Int("periods", periods), slog.Int("marks", marks))
+		}
+	}
+
 	dashHandler := dashboard.NewHandler(dashboard.NewService(dashboard.NewRepository(pool)))
 
 	r := chi.NewRouter()
@@ -119,7 +133,7 @@ func main() {
 
 	oneFClient := onef.NewClient(cfg.OneFBaseURL, cfg.OneFAuthToken)
 	oneFRepo := onef.NewRepository(pool)
-	oneFSvc := onef.NewService(oneFRepo, oneFClient, workersRepo, log)
+	oneFSvc := onef.NewService(oneFRepo, oneFClient, workersRepo, accounts.NewMerger(pool), log)
 	oneFHandler := onef.NewHandler(oneFSvc)
 	onef.StartScheduler(ctx, oneFSvc, cfg.OneFSyncInterval, log)
 

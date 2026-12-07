@@ -63,6 +63,8 @@ import { useAuth } from '../../auth/useAuth';
 import { PageHeader } from '../../components/PageHeader';
 import { BRAND_PRIMARY } from '../../theme';
 import { PeriodScoringModal } from './PeriodScoringModal';
+import { DepartmentMarksTab } from './DepartmentMarksTab';
+import { useSearchParams } from 'react-router-dom';
 import type {
   Competency,
   Department,
@@ -286,6 +288,10 @@ export function CompetencyMatrixPage() {
   const [requirements, setRequirements] = useState<Requirement[]>([]);
   const [periods, setPeriods] = useState<AssessmentPeriod[]>([]);
   const [selectedDeptId, setSelectedDeptId] = useState<string | null>(null);
+  // ?tab=marks&dept=…&worker=… — deep link from a worker's profile.
+  const [searchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState(searchParams.get('tab') ?? 'matrix');
+  const highlightWorkerId = searchParams.get('worker');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -372,6 +378,15 @@ export function CompetencyMatrixPage() {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    const d = searchParams.get('dept');
+    if (isAdmin && d && !selectedDeptId) {
+      setSelectedDeptId(d);
+      loadDeptData(d);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin]);
 
   const handleDeptChange = (deptId: string) => {
     setSelectedDeptId(deptId);
@@ -911,7 +926,8 @@ export function CompetencyMatrixPage() {
       {error && <Alert type="error" message={error} style={{ marginBottom: 16 }} />}
 
       <Tabs
-        defaultActiveKey="matrix"
+        activeKey={activeTab}
+        onChange={setActiveTab}
         items={[
           {
             key: 'matrix',
@@ -973,6 +989,34 @@ export function CompetencyMatrixPage() {
                     scroll={{ x: 800 }}
                   />
                 )}
+              </>
+            ),
+          },
+          {
+            key: 'marks',
+            label: 'Оценки сотрудников',
+            children: (
+              <>
+                <Card style={{ marginBottom: 16 }}>
+                  <Space>
+                    <Text>Департамент:</Text>
+                    <Select
+                      placeholder="Выберите департамент"
+                      style={{ width: 300 }}
+                      value={selectedDeptId ?? undefined}
+                      onChange={handleDeptChange}
+                      disabled={!isAdmin}
+                      options={activeDepts.map(d => ({ value: d.id, label: `${d.code} — ${d.name}` }))}
+                    />
+                  </Space>
+                </Card>
+                <DepartmentMarksTab
+                  deptId={selectedDeptId}
+                  competencies={competencies}
+                  requirements={requirements}
+                  isAdmin={isAdmin}
+                  highlightWorkerId={highlightWorkerId}
+                />
               </>
             ),
           },

@@ -25,7 +25,38 @@ const EVENT_OPTIONS = [
 ];
 const EVENT = Object.fromEntries(EVENT_OPTIONS.map((o) => [o.value, o]));
 
+/** Where an entry came from. Entries typed in by HR carry no label. */
+const SOURCE: Record<string, { label: string; hint: string }> = {
+  onef: {
+    label: 'Авто · 1Ф',
+    hint: 'Записано автоматически: синхронизация с 1Ф изменила департамент, отдел, грейд или должность',
+  },
+  card: {
+    label: 'Авто · карточка',
+    hint: 'Записано автоматически при изменении карточки сотрудника',
+  },
+  cps: { label: 'ЦПС', hint: 'Загружено из цифрового профиля сотрудника (ЦПС)' },
+  merge: {
+    label: 'Авто · объединение',
+    hint: 'Записано при объединении дублирующей карточки (созданной вне 1Ф) с карточкой из 1Ф',
+  },
+};
+
 function fmt(d?: string | null) { return d ? dayjs(d).format('DD.MM.YYYY') : '—'; }
+
+/** The date as exactly as it is known: the ЦПС records some moves only to the
+ *  year or month, stored as the first day of it. */
+function EventDate({ r }: { r: WorkerHistory }) {
+  const p = r.meta?.date_precision;
+  if (p === 'year' || p === 'month') {
+    return (
+      <Tooltip title={p === 'year' ? 'В ЦПС указан только год' : 'В ЦПС указаны только месяц и год'}>
+        <span>{dayjs(r.event_date).format(p === 'year' ? 'YYYY' : 'MM.YYYY')}</span>
+      </Tooltip>
+    );
+  }
+  return <>{fmt(r.event_date)}</>;
+}
 
 /** Dimmed em dash for the many optional columns, so blanks read as blanks. */
 function Muted() { return <Typography.Text type="secondary">—</Typography.Text>; }
@@ -250,10 +281,21 @@ export function HistoryTab({ workerId, canEdit }: { workerId: string; canEdit: b
   });
 
   const columns: ColumnsType<WorkerHistory> = [
-    { title: 'Дата', dataIndex: 'event_date', key: 'date', width: 110, render: (v) => fmt(v) },
+    { title: 'Дата', dataIndex: 'event_date', key: 'date', width: 110, render: (_, r) => <EventDate r={r} /> },
     {
       title: 'Событие', dataIndex: 'event_kind', key: 'kind', width: 140,
-      render: (v: string) => <Tag color={EVENT[v]?.color ?? 'default'}>{EVENT[v]?.label ?? v}</Tag>,
+      render: (v: string, r) => (
+        <div>
+          <Tag color={EVENT[v]?.color ?? 'default'}>{EVENT[v]?.label ?? v}</Tag>
+          {r.source && SOURCE[r.source] && (
+            <Tooltip title={SOURCE[r.source].hint}>
+              <Typography.Text type="secondary" style={{ display: 'block', fontSize: 11, marginTop: 2 }}>
+                {SOURCE[r.source].label}
+              </Typography.Text>
+            </Tooltip>
+          )}
+        </div>
+      ),
     },
     { title: 'Компания', key: 'company', width: 150, ellipsis: true, render: (_, r) => cell(r.meta?.company_name) },
     { title: 'Департамент', key: 'department', width: 200, ellipsis: true, render: (_, r) => cell(r.meta?.department_name) },
@@ -263,7 +305,7 @@ export function HistoryTab({ workerId, canEdit }: { workerId: string; canEdit: b
     {
       title: 'Описание', key: 'title', width: 260,
       render: (_, r) => (
-        <Tooltip title={r.description ?? undefined}>
+        <Tooltip title={r.description ? <span style={{ whiteSpace: 'pre-line' }}>{r.description}</span> : undefined}>
           <div>
             <div>{r.title}</div>
             {r.description && (
