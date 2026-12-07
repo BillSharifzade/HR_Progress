@@ -305,6 +305,7 @@ func TestReviewedNameOverridesAreReachable(t *testing.T) {
 		"Латипов Хасан Гафорович":       "Латипов Хасанчон Гафорович",
 		"Абдуллозода Абдулло Абдулазиз": "Абдуллозода Абдулоджон Абдулазиз",
 		"Хамидова Марьям Сухробовна":    "Хамидова Бибимарям Сухробовна",
+		"Исмоилзод Мустафо Шамсуло":     "Исмоилов Мустафо Шамсулоевич",
 	}
 	if len(reviewedNameOverrides) != len(formNames) {
 		t.Fatalf("override map has %d entries, test covers %d",

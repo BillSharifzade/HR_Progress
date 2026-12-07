@@ -13,11 +13,27 @@ import {
 } from '../../../api/workers';
 import type { WorkerExperience } from '../../../types';
 
-function fmtPeriod(r: WorkerExperience) {
-  const from = r.started_on ? dayjs(r.started_on).format('MM.YYYY') : null;
-  const to = r.ended_on ? dayjs(r.ended_on).format('MM.YYYY') : null;
-  if (!from && !to) return '—';
-  return `${from ?? '…'} — ${to ?? 'по н.в.'}`;
+/** A note that is nothing but years: «2012–2016», «10.2018–10.2019», «2020–н.в.». */
+const YEARS_RE = /^\s*((?:\d{1,2}\.)?(?:19|20)\d\d)(?:\s*[–—-]\s*((?:\d{1,2}\.)?(?:19|20)\d\d|н\.?\s*в\.?|наст\S*(?:\s+вр\S*)?))?\s*$/i;
+
+/**
+ * The period and the note as the table shows them. The questionnaire gave
+ * most periods only as years, which the importer keeps as the first line of
+ * the note rather than inventing dates; those years belong in «Период».
+ */
+function periodAndNote(r: WorkerExperience): { period: string | null; note: string | null } {
+  const note = r.description?.trim() || null;
+  if (r.started_on || r.ended_on) {
+    const from = r.started_on ? dayjs(r.started_on).format('MM.YYYY') : '…';
+    const to = r.ended_on ? dayjs(r.ended_on).format('MM.YYYY') : 'по н.в.';
+    return { period: `${from} — ${to}`, note };
+  }
+  if (!note) return { period: null, note: null };
+  const [first, ...rest] = note.split('\n');
+  const m = YEARS_RE.exec(first);
+  if (!m) return { period: null, note };
+  const end = m[2] ? (/^\d/.test(m[2]) ? m[2] : 'по н.в.') : null;
+  return { period: end ? `${m[1]} — ${end}` : m[1], note: rest.join('\n').trim() || null };
 }
 
 function ExperienceDrawer({
@@ -142,9 +158,23 @@ export function ExperienceTab({ workerId, canEdit }: { workerId: string; canEdit
         </Space>
       ),
     },
-    { title: 'Должность', dataIndex: 'position', key: 'position', render: (v) => v ?? '—' },
-    { title: 'Период', key: 'period', width: 170, render: (_, r) => fmtPeriod(r) },
-    { title: 'Примечание', dataIndex: 'description', key: 'description', render: (v) => v ?? '—' },
+    {
+      title: 'Должность', dataIndex: 'position', key: 'position',
+      render: (v) => v ?? <Typography.Text type="secondary">—</Typography.Text>,
+    },
+    {
+      title: 'Период', key: 'period', width: 170,
+      render: (_, r) => periodAndNote(r).period ?? <Typography.Text type="secondary">—</Typography.Text>,
+    },
+    {
+      title: 'Примечание', key: 'description',
+      render: (_, r) => {
+        const note = periodAndNote(r).note;
+        return note
+          ? <span style={{ whiteSpace: 'pre-line' }}>{note}</span>
+          : <Typography.Text type="secondary">—</Typography.Text>;
+      },
+    },
     ...(canEdit ? [{
       key: 'actions', width: 88,
       render: (_: unknown, r: WorkerExperience) => (

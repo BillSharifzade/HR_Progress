@@ -43,6 +43,12 @@ var outOfScopeDepartments = map[string]bool{
 // Хасан/Хасанчон, Абдулло/Абдулоджон, Марьям/Бибимарям. The department
 // corroborates every entry.
 //
+// Added 2026-12-07: «Исмоилзод Мустафо Шамсуло» (0.805) is «Исмоилов Мустафо
+// Шамсулоевич» — the Tajik and Russian forms of one surname, the same name and
+// patronymic, and the only Мустафо in the company. Here the department does
+// NOT corroborate: the form says «Закуп и Логистика», 1F has him in АХД, whose
+// supply and warehousing section does that work.
+//
 // An explicit list is used rather than lowering the threshold, because the
 // threshold also guards the genuine collisions in this data — "Хукматов
 // Файзулло" scores 0.850 against "Хукматзода Абдулло Файзулло" and is a
@@ -55,6 +61,7 @@ var reviewedNameOverrides = map[string]string{
 	"латипов хасан гафорович":       "Латипов Хасанчон Гафорович",
 	"абдуллозода абдулло абдулазиз": "Абдуллозода Абдулоджон Абдулазиз",
 	"хамидова марьям сухробовна":    "Хамидова Бибимарям Сухробовна",
+	"исмоилзод мустафо шамсуло":     "Исмоилов Мустафо Шамсулоевич",
 }
 
 // resolveOverride finds the employee a reviewed override names. The daily

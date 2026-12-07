@@ -60,7 +60,42 @@ function EventDate({ r }: { r: WorkerHistory }) {
 
 /** Dimmed em dash for the many optional columns, so blanks read as blanks. */
 function Muted() { return <Typography.Text type="secondary">—</Typography.Text>; }
-function cell(v?: string | null) { return v ? <span>{v}</span> : <Muted />; }
+function sameText(a?: string | null, b?: string | null) {
+  return (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+}
+
+/** Placement lines an entry's note may repeat, by the label the importers use. */
+const PLACEMENT_LABELS: Record<string, keyof WorkerHistoryMeta> = {
+  'Компания': 'company_name', 'Департамент': 'department_name', 'Отдел': 'section_name',
+  'Грейд': 'grade_name', 'Должность': 'position_name',
+};
+
+/** Other names the importers give an event kind in titles («Приём на работу»). */
+const KIND_SYNONYMS: Record<string, string[]> = { HIRED: ['Приём на работу', 'Прием на работу'] };
+
+/** A title like «Повышение: Ведущий специалист» only repeats the event and the
+ *  position shown beside it; a title that says something else is kept. */
+function titleAddsInfo(r: WorkerHistory) {
+  const t = r.title?.trim();
+  if (!t) return false;
+  const labels = [EVENT[r.event_kind]?.label, ...(KIND_SYNONYMS[r.event_kind] ?? [])].filter(Boolean) as string[];
+  const shown = [r.meta?.position_name, r.meta?.grade_name, r.meta?.section_name,
+    r.meta?.department_name, r.meta?.company_name].filter(Boolean) as string[];
+  if (labels.some((l) => sameText(t, l)) || sameText(t, composeTitle(r.event_kind, r.meta ?? {}))) return false;
+  return !labels.some((l) => shown.some((v) => sameText(t, `${l}: ${v}`)));
+}
+
+/** The note without the «Отдел: …» lines that only repeat the columns. */
+function extraNote(r: WorkerHistory) {
+  if (!r.description) return null;
+  const lines = r.description.split('\n').filter((line) => {
+    const i = line.indexOf(': ');
+    const key = i > 0 ? PLACEMENT_LABELS[line.slice(0, i)] : undefined;
+    return !(key && sameText(line.slice(i + 2), r.meta?.[key] as string | undefined));
+  });
+  const note = lines.join('\n').trim();
+  return note || null;
+}
 
 type OrgOption = { value: string; label: string };
 
@@ -281,9 +316,9 @@ export function HistoryTab({ workerId, canEdit }: { workerId: string; canEdit: b
   });
 
   const columns: ColumnsType<WorkerHistory> = [
-    { title: 'Дата', dataIndex: 'event_date', key: 'date', width: 110, render: (_, r) => <EventDate r={r} /> },
+    { title: 'Дата', dataIndex: 'event_date', key: 'date', width: 104, render: (_, r) => <EventDate r={r} /> },
     {
-      title: 'Событие', dataIndex: 'event_kind', key: 'kind', width: 140,
+      title: 'Событие', dataIndex: 'event_kind', key: 'kind', width: 132,
       render: (v: string, r) => (
         <div>
           <Tag color={EVENT[v]?.color ?? 'default'}>{EVENT[v]?.label ?? v}</Tag>
@@ -297,28 +332,60 @@ export function HistoryTab({ workerId, canEdit }: { workerId: string; canEdit: b
         </div>
       ),
     },
-    { title: 'Компания', key: 'company', width: 150, ellipsis: true, render: (_, r) => cell(r.meta?.company_name) },
-    { title: 'Департамент', key: 'department', width: 200, ellipsis: true, render: (_, r) => cell(r.meta?.department_name) },
-    { title: 'Отдел', key: 'section', width: 180, ellipsis: true, render: (_, r) => cell(r.meta?.section_name) },
-    { title: 'Грейд', key: 'grade', width: 160, ellipsis: true, render: (_, r) => cell(r.meta?.grade_name) },
-    { title: 'Должность', key: 'position', width: 190, ellipsis: true, render: (_, r) => cell(r.meta?.position_name) },
     {
-      title: 'Описание', key: 'title', width: 260,
-      render: (_, r) => (
-        <Tooltip title={r.description ? <span style={{ whiteSpace: 'pre-line' }}>{r.description}</span> : undefined}>
+      title: 'Должность', key: 'position',
+      render: (_, r) => {
+        const position = r.meta?.position_name;
+        const grade = r.meta?.grade_name;
+        if (!position && !grade) return <Muted />;
+        return (
           <div>
-            <div>{r.title}</div>
-            {r.description && (
-              <Typography.Text type="secondary" ellipsis style={{ fontSize: 12 }}>
-                {r.description}
-              </Typography.Text>
+            <div>{position ?? grade}</div>
+            {position && grade && !sameText(grade, position) && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>{grade}</Typography.Text>
             )}
           </div>
-        </Tooltip>
-      ),
+        );
+      },
+    },
+    {
+      title: 'Подразделение', key: 'unit',
+      render: (_, r) => {
+        const m = r.meta;
+        const main = m?.section_name ?? m?.department_name ?? m?.company_name;
+        if (!main) return <Muted />;
+        const above = [m?.company_name, m?.department_name].filter((v) => v && v !== main).join(' · ');
+        return (
+          <div>
+            <div>{main}</div>
+            {above && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{above}</Typography.Text>}
+          </div>
+        );
+      },
+    },
+    {
+      title: 'Описание', key: 'title', width: '32%',
+      render: (_, r) => {
+        const title = titleAddsInfo(r) ? r.title : null;
+        const note = extraNote(r);
+        if (!title && !note) return <Muted />;
+        return (
+          <div>
+            {title && <div>{title}</div>}
+            {note && (
+              <Typography.Paragraph
+                type="secondary" style={{ fontSize: 12, marginBottom: 0, whiteSpace: 'pre-line' }}
+                ellipsis={{ rows: 3, tooltip: <span style={{ whiteSpace: 'pre-line' }}>{note}</span> }}
+              >
+                {note}
+              </Typography.Paragraph>
+            )}
+          </div>
+        );
+      },
     },
     ...(canEdit ? [{
-      key: 'actions', width: 88, fixed: 'right' as const,
+      key: 'actions', width: 88,
       render: (_: unknown, r: WorkerHistory) => (
         <Space size={0}>
           <Button type="text" size="small" icon={<EditOutlined />}
@@ -343,7 +410,7 @@ export function HistoryTab({ workerId, canEdit }: { workerId: string; canEdit: b
       )}
       <Table
         rowKey="id" size="small" columns={columns} dataSource={rows} pagination={false}
-        scroll={{ x: 1300 }}
+        tableLayout="auto"
         locale={{ emptyText: <Empty description="История пуста" /> }}
       />
       {drawer.open && (
