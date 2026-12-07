@@ -1,6 +1,7 @@
 package profileimport
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -324,6 +325,27 @@ func TestReviewedNameOverridesAreReachable(t *testing.T) {
 	staff := []Employee{emp("Ниёззода Мухайёи Исмоилджон"), emp("Хукматзода Абдулло Файзулло")}
 	if _, ok := FindByFullName(staff, "Ниёззода Мухайёи Исмоилджон"); !ok {
 		t.Error("FindByFullName failed on an exact employee name")
+	}
+
+	// 1F respelled two reviewed people after the override was written; the
+	// override must still find them.
+	respelt := []Employee{emp("Латипов Хасанджон Гафорович"), emp("Абдуллозода Абдуллоджон Абдулазиз"),
+		emp("Хукматзода Абдулло Файзулло")}
+	for _, form := range []string{"Латипов Хасан Гафорович", "Абдуллозода Абдулло Абдулазиз"} {
+		id, ok := resolveOverride(respelt, reviewedNameOverrides[NormalizedKey(form)])
+		if !ok {
+			t.Errorf("override for %q lost after 1F respelled the name", form)
+			continue
+		}
+		var got string
+		for _, e := range respelt {
+			if e.ID == id {
+				got = e.FullName
+			}
+		}
+		if !strings.HasPrefix(got, strings.Fields(form)[0]) {
+			t.Errorf("override for %q resolved to %q", form, got)
+		}
 	}
 
 	// The collision the threshold exists to catch must stay unmatched.

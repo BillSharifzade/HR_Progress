@@ -55,6 +55,22 @@ var reviewedNameOverrides = map[string]string{
 	"хамидова марьям сухробовна":    "Хамидова Бибимарям Сухробовна",
 }
 
+// resolveOverride finds the employee a reviewed override names. The daily
+// 1F sync rewrites full names, and 1F respells people now and then
+// («Хасанчон» → «Хасанджон»), so a reviewed spelling that is no longer exact
+// is looked up with the matcher's own rules — the reviewed name against the
+// current ones — rather than silently dropping the override.
+func resolveOverride(employees []Employee, target string) (uuid.UUID, bool) {
+	if e, ok := FindByFullName(employees, target); ok {
+		return e.ID, true
+	}
+	switch m := MatchName(target, employees); m.Status {
+	case MatchExact, MatchPartial, MatchFuzzy:
+		return m.UserID, true
+	}
+	return uuid.Nil, false
+}
+
 // Row is one questionnaire response, as produced by scripts/form_to_json.py.
 type Row struct {
 	SourceRow   int    `json:"source_row"`
@@ -391,8 +407,8 @@ func (im *Importer) Run(ctx context.Context, f *File, dryRun bool) (*Report, err
 		m := MatchName(row.FullName, employees)
 		// A reviewed override wins over the matcher's own verdict.
 		if target, ok := reviewedNameOverrides[NormalizedKey(row.FullName)]; ok {
-			if e, found := FindByFullName(employees, target); found {
-				m = Match{Status: MatchOverride, UserID: e.ID, Score: 1}
+			if id, found := resolveOverride(employees, target); found {
+				m = Match{Status: MatchOverride, UserID: id, Score: 1}
 			}
 		}
 		out.Status, out.Score, out.Candidates = m.Status, m.Score, m.Candidates
