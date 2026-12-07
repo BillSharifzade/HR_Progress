@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"hrprogress/internal/experience"
 )
 
 // ErrInvalidInput marks a caller mistake (a malformed date, an impossible
@@ -304,13 +306,38 @@ func (r *Repository) CreateWorkExperience(ctx context.Context, userID uuid.UUID,
 	if err != nil {
 		return nil, err
 	}
-	return scanExperience(r.pool.QueryRow(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	// A new row starts on top — a job HR adds without dates is most likely
+	// the latest one — and the re-sort moves a dated one to its place.
+	var id uuid.UUID
+	if err := tx.QueryRow(ctx, `
 		INSERT INTO user_work_experience (user_id, company, position, started_on, ended_on, description, sort_order, source)
-		VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7, 0),'manual')
-		RETURNING `+experienceCols,
+		VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7, -1),'manual')
+		RETURNING id`,
 		userID, strings.TrimSpace(req.Company), blankToNil(req.Position),
 		started, ended, blankToNil(req.Description), req.SortOrder,
-	))
+	).Scan(&id); err != nil {
+		return nil, err
+	}
+	return r.resortAndGet(ctx, tx, id, userID)
+}
+
+// resortAndGet keeps the card newest first after HR adds or edits a row, and
+// returns the row as stored.
+func (r *Repository) resortAndGet(ctx context.Context, tx pgx.Tx, id, userID uuid.UUID) (*WorkExperience, error) {
+	if err := experience.Resort(ctx, tx, userID, false); err != nil {
+		return nil, err
+	}
+	e, err := scanExperience(tx.QueryRow(ctx,
+		`SELECT `+experienceCols+` FROM user_work_experience WHERE id = $1`, id))
+	if err != nil {
+		return nil, err
+	}
+	return e, tx.Commit(ctx)
 }
 
 func (r *Repository) UpdateWorkExperience(ctx context.Context, id, userID uuid.UUID, req UpsertWorkExperienceRequest) (*WorkExperience, error) {
@@ -318,21 +345,28 @@ func (r *Repository) UpdateWorkExperience(ctx context.Context, id, userID uuid.U
 	if err != nil {
 		return nil, err
 	}
-	e, err := scanExperience(r.pool.QueryRow(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
 		UPDATE user_work_experience
 		SET company = $3, position = $4, started_on = $5, ended_on = $6,
 		    description = $7, sort_order = COALESCE($8, sort_order),
 		    -- An edited row is HR's now: a re-import must not replace it.
 		    source = 'manual'
-		WHERE id = $1 AND user_id = $2
-		RETURNING `+experienceCols,
+		WHERE id = $1 AND user_id = $2`,
 		id, userID, strings.TrimSpace(req.Company), blankToNil(req.Position),
 		started, ended, blankToNil(req.Description), req.SortOrder,
-	))
-	if errors.Is(err, pgx.ErrNoRows) {
+	)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
 		return nil, ErrNotFound
 	}
-	return e, err
+	return r.resortAndGet(ctx, tx, id, userID)
 }
 
 func (r *Repository) DeleteWorkExperience(ctx context.Context, id, userID uuid.UUID) error {
