@@ -248,6 +248,7 @@ export interface ExperiencePayload {
   position?: string | null;
   started_on?: string | null;
   ended_on?: string | null;
+  date_precision?: 'month' | 'year';
   description?: string | null;
   sort_order?: number | null;
 }

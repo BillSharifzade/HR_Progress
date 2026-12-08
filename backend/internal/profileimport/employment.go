@@ -53,11 +53,27 @@ var noExperienceRe = regexp.MustCompile(
 		`(?i)^(до,?\s*)?нигде\s*не\s*работал[аи]?[\s.]*$|` +
 		`(?i)^я\s*вообще\s*не\s*работал[аи]?[\s.]*$|` +
 		`(?i)^не\s*работал[аи]?\s*в\s*других\s*компаниях[\s.]*$|` +
-		`(?i)^отсутству?е?т[\s.]*$|^0$|^-+$|^—+$`)
+		`(?i)^отсутству?е?т[\s.]*$|^0$|^-+$|^—+$|` +
+		// «Никаких», «в никаких», «некого»: no employer at all.
+		`(?i)^(в\s*)?(никаки[хм]|некого|никого)[\s.]*$|` +
+		`(?i)^был[аи]?\s+студент(ом|кой)[\s.]*$|` +
+		// A placeholder («ХХ», «xxx») or a bare title («специалист»): it names
+		// no employer, and a row of work history needs one.
+		`(?i)^[xх]+[\s.]*$|^(специалист|стаж[её]р)[\s.]*$|` +
+		// Only the company itself: «Работал в ЗАО "КОИНОТИ НАВ"».
+		`(?i)^(работал[аи]?\s+в\s+)?(зао\s*)?["«“”'\s]*(коиноти\s*нав|koinoti\s*nav)["»“”'\s.]*$`)
 
 // firstJobProseRe: a longer answer whose whole point is "this company is my
 // first job" («…является моим первым местом работы»).
-var firstJobProseRe = regexp.MustCompile(`(?i)(перв(ым|ое|ым\s+официальным)\s+мест(ом|о)\s+работы|опыта\s+работы\s+(в\s+других\s+компаниях\s+)?не\s+имел)`)
+var firstJobProseRe = regexp.MustCompile(`(?i)(` +
+	`перв(ым|ое)\s+(официальным\s+)?(мест(ом|о)\s+работы|рабоч(им|ее)\s+мест(ом|о))|` +
+	`опыта\s+работы\s+(в\s+других\s+компаниях\s+)?не\s+имел|` +
+	`началась\s+моя\s+карьера|` +
+	// "Started my career at / my first company was …" is a first job only
+	// when the company named is this one; otherwise it is real experience.
+	`начал[аи]?\s+(свою\s+)?карьеру\s+в\s+[^.]{0,12}(коиноти|koinoti)|` +
+	`перв(ой|ая)\s+компани(ей|я),?\s+в\s+которой[^.]*(коиноти|koinoti)|` +
+	`(трудовая\s+)?деятельность\s+ранее\s+не\s+осуществлял)`)
 
 // dashSplitRe finds the separator between a company and a position: a dash
 // with space on both sides (any run of dashes — people typed "----"), or a

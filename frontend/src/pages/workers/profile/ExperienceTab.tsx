@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import dayjs, { type Dayjs } from 'dayjs';
 import {
-  Button, DatePicker, Drawer, Empty, Form, Input, Popconfirm, Space, Table, Tooltip, Typography,
+  Button, Checkbox, DatePicker, Drawer, Empty, Form, Input, Popconfirm, Space, Table, Tooltip, Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { DeleteOutlined, EditOutlined, InfoCircleOutlined, PlusOutlined } from '@ant-design/icons';
@@ -24,9 +24,11 @@ const YEARS_RE = /^\s*((?:\d{1,2}\.)?(?:19|20)\d\d)(?:\s*[–—-]\s*((?:\d{1,2}
 function periodAndNote(r: WorkerExperience): { period: string | null; note: string | null } {
   const note = r.description?.trim() || null;
   if (r.started_on || r.ended_on) {
-    const from = r.started_on ? dayjs(r.started_on).format('MM.YYYY') : '…';
-    const to = r.ended_on ? dayjs(r.ended_on).format('MM.YYYY') : 'по н.в.';
-    return { period: `${from} — ${to}`, note };
+    const fmt = r.date_precision === 'year' ? 'YYYY' : 'MM.YYYY';
+    const from = r.started_on ? dayjs(r.started_on).format(fmt) : '…';
+    const to = r.ended_on ? dayjs(r.ended_on).format(fmt) : 'по н.в.';
+    // A one-year job («2025») is stored as 2025–2025.
+    return { period: from === to ? from : `${from} — ${to}`, note };
   }
   if (!note) return { period: null, note: null };
   const [first, ...rest] = note.split('\n');
@@ -42,6 +44,11 @@ function ExperienceDrawer({
   const [form] = Form.useForm();
   const qc = useQueryClient();
   const isEdit = !!entry;
+  // A period the employee gave only as years is edited as years, so saving
+  // the card does not turn «2012» into «01.2012».
+  const yearsOnly = Form.useWatch('years_only', form) as boolean | undefined;
+  const picker = yearsOnly ? 'year' : 'month';
+  const fmt = yearsOnly ? 'YYYY' : 'MM.YYYY';
 
   const mut = useMutation({
     mutationFn: (v: ExperiencePayload) =>
@@ -54,11 +61,14 @@ function ExperienceDrawer({
 
   const submit = async () => {
     const v = await form.validateFields();
+    const day = (d: Dayjs | null) =>
+      d ? (v.years_only ? d.startOf('year') : d.startOf('month')).format('YYYY-MM-DD') : null;
     mut.mutate({
       company: v.company,
       position: v.position || null,
-      started_on: v.started_on ? (v.started_on as Dayjs).format('YYYY-MM-DD') : null,
-      ended_on: v.ended_on ? (v.ended_on as Dayjs).format('YYYY-MM-DD') : null,
+      started_on: day(v.started_on),
+      ended_on: day(v.ended_on),
+      date_precision: v.years_only ? 'year' : 'month',
       description: v.description || null,
     });
   };
@@ -83,8 +93,9 @@ function ExperienceDrawer({
           position: entry.position,
           started_on: entry.started_on ? dayjs(entry.started_on) : null,
           ended_on: entry.ended_on ? dayjs(entry.ended_on) : null,
+          years_only: entry.date_precision === 'year',
           description: entry.description,
-        } : undefined}
+        } : { years_only: false }}
       >
         <Form.Item name="company" label="Компания" rules={[{ required: true, message: 'Укажите компанию' }]}>
           <Input placeholder='ЗАО "Пример"' />
@@ -94,7 +105,7 @@ function ExperienceDrawer({
         </Form.Item>
         <Space size="middle" style={{ display: 'flex' }}>
           <Form.Item name="started_on" label="Начало" style={{ flex: 1 }}>
-            <DatePicker picker="month" format="MM.YYYY" style={{ width: '100%' }} />
+            <DatePicker picker={picker} format={fmt} style={{ width: '100%' }} />
           </Form.Item>
           <Form.Item
             name="ended_on" label="Окончание" style={{ flex: 1 }}
@@ -102,19 +113,23 @@ function ExperienceDrawer({
             rules={[({ getFieldValue }) => ({
               validator(_, value: Dayjs | null) {
                 const start = getFieldValue('started_on') as Dayjs | null;
-                if (!value || !start || !value.isBefore(start)) return Promise.resolve();
+                const unit = form.getFieldValue('years_only') ? 'year' : 'month';
+                if (!value || !start || !value.isBefore(start, unit)) return Promise.resolve();
                 return Promise.reject(new Error('Раньше начала'));
               },
             })]}
           >
-            <DatePicker picker="month" format="MM.YYYY" style={{ width: '100%' }} placeholder="по наст. время" />
+            <DatePicker picker={picker} format={fmt} style={{ width: '100%' }} placeholder="по наст. время" />
           </Form.Item>
         </Space>
+        <Form.Item name="years_only" valuePropName="checked" style={{ marginTop: -8 }}>
+          <Checkbox>Известны только годы</Checkbox>
+        </Form.Item>
         <Form.Item name="description" label="Примечание">
           <Input.TextArea rows={3} placeholder="Обязанности, достижения…" />
         </Form.Item>
         {entry?.raw_text && (
-          <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 0 }}>
+          <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 0, whiteSpace: 'pre-line' }}>
             Исходный текст анкеты: «{entry.raw_text}»
           </Typography.Paragraph>
         )}
@@ -150,8 +165,11 @@ export function ExperienceTab({ workerId, canEdit }: { workerId: string; canEdit
       render: (v: string, r) => (
         <Space size={6}>
           <span style={{ fontWeight: 500 }}>{v}</span>
-          {r.source === 'form' && r.raw_text && (
-            <Tooltip title={`Из анкеты: «${r.raw_text}»`}>
+          {(r.source === 'form' || r.source === 'reviewed') && r.raw_text && (
+            <Tooltip
+              title={<span style={{ whiteSpace: 'pre-line' }}>{`Из анкеты: «${r.raw_text}»`}</span>}
+              styles={{ root: { maxWidth: 520 } }}
+            >
               <InfoCircleOutlined style={{ opacity: 0.45 }} />
             </Tooltip>
           )}

@@ -123,6 +123,8 @@ export interface WorkerExperience {
   /** Original questionnaire fragment this row was split out of, if imported. */
   raw_text?: string | null;
   source: string;
+  /** 'year': the period is known only as years; the dates hold 1 January. */
+  date_precision: 'month' | 'year';
   created_at: string;
   updated_at: string;
 }
