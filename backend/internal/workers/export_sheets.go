@@ -3,6 +3,7 @@ package workers
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -348,10 +349,20 @@ func countProfiles(ds *ExportDataset) int {
 	return n
 }
 
+// experienceDate prints a year-only period as the year, not as 1 January.
+func experienceDate(t *time.Time, precision string) any {
+	if t != nil && precision == "year" {
+		return text(strconv.Itoa(t.Year()))
+	}
+	return dateVal(t)
+}
+
 func sourceLabel(src string) any {
 	switch src {
 	case "form":
 		return "Анкета"
+	case "reviewed":
+		return "Анкета (разбор)"
 	case "manual":
 		return "Вручную"
 	case "1f", "onef":
@@ -471,7 +482,7 @@ func buildExperienceSheet(c *buildCtx) (string, int, error) {
 		for _, e := range w.Experience {
 			s.addRow(c.bands[i], append(idVals(i+1, w),
 				text(e.Company), str(e.Position),
-				dateVal(e.StartedOn), dateVal(e.EndedOn),
+				experienceDate(e.StartedOn, e.DatePrecision), experienceDate(e.EndedOn, e.DatePrecision),
 				str(e.Description), sourceLabel(e.Source),
 			)...)
 			n++

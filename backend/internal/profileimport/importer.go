@@ -191,9 +191,11 @@ type RowOutcome struct {
 	// ExperienceKept: HR has already edited this person's work experience,
 	// so the import left it alone.
 	ExperienceKept bool
-	Answers        int
-	Certs          int
-	HobbySet       bool
+	// Reviewed: the work experience came from the reviewed breakdown.
+	Reviewed bool
+	Answers  int
+	Certs    int
+	HobbySet bool
 }
 
 // Report summarises an import run.
@@ -246,6 +248,9 @@ func (rep Report) String() string {
 	}
 	fmt.Fprintf(&b, "\nrows written: languages=%d  employment=%d  survey answers=%d  certificate links=%d  hobbies=%d\n",
 		langs, emps, answers, certs, hobbies)
+	if n := rep.countBy(func(o RowOutcome) bool { return o.Reviewed }); n > 0 {
+		fmt.Fprintf(&b, "work experience from the reviewed breakdown: %d people\n", n)
+	}
 	if n := rep.countBy(func(o RowOutcome) bool { return o.ExperienceKept }); n > 0 {
 		fmt.Fprintf(&b, "work experience left as HR edited it: %d people\n", n)
 		for _, o := range rep.Outcomes {
@@ -331,6 +336,16 @@ type Importer struct {
 	// onlyExperience re-imports nothing but «Опыт работы» — for re-running
 	// the employer parser without touching anything else an import wrote.
 	onlyExperience bool
+	// reviewed holds hand-checked breakdowns of the «Опыт работы» answer by
+	// questionnaire row; a row found here is written from it, not parsed.
+	reviewed map[int]ReviewedRow
+}
+
+// WithReviewedExperience writes work experience from a reviewed breakdown
+// (LoadReviewed) for the rows it covers; other rows are parsed as usual.
+func (im *Importer) WithReviewedExperience(rows map[int]ReviewedRow) *Importer {
+	im.reviewed = rows
+	return im
 }
 
 // WithOnlyExperience limits the run to work experience. It never creates
@@ -466,9 +481,13 @@ func (im *Importer) Run(ctx context.Context, f *File, dryRun bool) (*Report, err
 		out.UserID = m.UserID
 		out.MatchName = byName[m.UserID.String()].FullName
 
+		if rv, ok := im.reviewed[row.SourceRow]; ok && NormalizedKey(rv.Name) != NormalizedKey(row.FullName) {
+			return nil, fmt.Errorf("reviewed file row %d is %q, but the form's row %d is %q — the files do not match",
+				row.SourceRow, rv.Name, row.SourceRow, row.FullName)
+		}
 		write := im.writeRow
 		if im.onlyExperience {
-			write = writeExperienceOnly
+			write = im.writeExperienceOnly
 		}
 		if err := write(ctx, tx, row, m.UserID, &out); err != nil {
 			return nil, fmt.Errorf("row %d (%s): %w", row.SourceRow, row.FullName, err)
@@ -552,7 +571,7 @@ func (im *Importer) writeRow(ctx context.Context, tx pgx.Tx, row Row, userID uui
 	}
 
 	// --- work experience ---
-	if err := replaceFormExperience(ctx, tx, row.PreviousEmployers, userID, out); err != nil {
+	if err := im.replaceFormExperience(ctx, tx, row, userID, out); err != nil {
 		return err
 	}
 
@@ -639,21 +658,30 @@ func parseSubmitted(s string) *time.Time {
 }
 
 // writeExperienceOnly is writeRow reduced to work experience.
-func writeExperienceOnly(ctx context.Context, tx pgx.Tx, row Row, userID uuid.UUID, out *RowOutcome) error {
-	return replaceFormExperience(ctx, tx, row.PreviousEmployers, userID, out)
+func (im *Importer) writeExperienceOnly(ctx context.Context, tx pgx.Tx, row Row, userID uuid.UUID, out *RowOutcome) error {
+	return im.replaceFormExperience(ctx, tx, row, userID, out)
 }
 
-// replaceFormExperience replaces this importer's own work-experience rows —
+// replaceFormExperience replaces the importer's own work-experience rows —
 // unless HR has touched the person's experience since: added a row by hand
 // or edited an imported one (an edit marks the row 'manual'). Then
 // everything is left as HR made it. The rows are stored newest first.
-func replaceFormExperience(ctx context.Context, tx pgx.Tx, answer string, userID uuid.UUID, out *RowOutcome) error {
+//
+// A row covered by the reviewed breakdown is written from it, and replaces
+// earlier reviewed rows too. Without one, the answer is parsed, and reviewed
+// rows count as edited: the parser's guess never replaces a checked card.
+func (im *Importer) replaceFormExperience(ctx context.Context, tx pgx.Tx, row Row, userID uuid.UUID, out *RowOutcome) error {
+	rv, reviewed := im.reviewed[row.SourceRow]
+	own := []string{SourceForm}
+	if reviewed {
+		own = append(own, SourceReviewed)
+	}
 	var touched bool
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
 		  SELECT 1 FROM user_work_experience
-		   WHERE user_id = $1 AND source <> $2)`,
-		userID, SourceForm).Scan(&touched); err != nil {
+		   WHERE user_id = $1 AND source <> ALL($2))`,
+		userID, own).Scan(&touched); err != nil {
 		return fmt.Errorf("check employment edits: %w", err)
 	}
 	if touched {
@@ -661,11 +689,15 @@ func replaceFormExperience(ctx context.Context, tx pgx.Tx, answer string, userID
 		return nil
 	}
 	if _, err := tx.Exec(ctx,
-		`DELETE FROM user_work_experience WHERE user_id = $1 AND source = $2`,
-		userID, SourceForm); err != nil {
+		`DELETE FROM user_work_experience WHERE user_id = $1 AND source = ANY($2)`,
+		userID, own); err != nil {
 		return fmt.Errorf("clear employment: %w", err)
 	}
-	parsed := ParseEmployment(answer)
+	if reviewed {
+		out.Reviewed = true
+		return writeReviewedExperience(ctx, tx, rv, row.PreviousEmployers, userID, out)
+	}
+	parsed := ParseEmployment(row.PreviousEmployers)
 	entries := make([]experience.Entry, len(parsed))
 	for i, e := range parsed {
 		entries[i] = experience.Entry{Company: e.Company, Position: e.Position,

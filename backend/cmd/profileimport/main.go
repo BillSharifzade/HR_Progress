@@ -35,6 +35,8 @@ func main() {
 			"raw 1F payload, used to tell an unknown person from one whose sync is failing")
 		onlyExperience = flag.Bool("only-experience", false,
 			"re-import work experience only (re-runs the employer parser; leaves people whose experience HR edited)")
+		reviewedFile = flag.String("reviewed", "",
+			"reviewed breakdown of the «Опыт работы» answers (JSON): rows it covers are written from it, not parsed")
 	)
 	flag.Parse()
 
@@ -75,6 +77,15 @@ func main() {
 			os.Exit(2)
 		}
 		importer = importer.WithOnlyExperience()
+	}
+	if *reviewedFile != "" {
+		rows, err := profileimport.LoadReviewed(*reviewedFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "read reviewed file:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("reviewed breakdown: %d questionnaire rows\n", len(rows))
+		importer = importer.WithReviewedExperience(rows)
 	}
 	if *createMissing {
 		roster, err := profileimport.LoadOneFRoster(*oneFFile)

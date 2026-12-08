@@ -94,17 +94,21 @@ type WorkExperience struct {
 	SortOrder   int        `json:"sort_order"`
 	RawText     *string    `json:"raw_text,omitempty"`
 	Source      string     `json:"source"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	// DatePrecision is "month" or "year": a year-only period keeps 1 January
+	// in StartedOn/EndedOn and is shown as the years alone.
+	DatePrecision string    `json:"date_precision"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 type UpsertWorkExperienceRequest struct {
-	Company     string  `json:"company"  validate:"required,min=1,max=300"`
-	Position    *string `json:"position"`
-	StartedOn   *string `json:"started_on"`
-	EndedOn     *string `json:"ended_on"`
-	Description *string `json:"description"`
-	SortOrder   *int    `json:"sort_order"`
+	Company       string  `json:"company"  validate:"required,min=1,max=300"`
+	Position      *string `json:"position"`
+	StartedOn     *string `json:"started_on"`
+	EndedOn       *string `json:"ended_on"`
+	DatePrecision *string `json:"date_precision"`
+	Description   *string `json:"description"`
+	SortOrder     *int    `json:"sort_order"`
 }
 
 type SurveyAnswer struct {
@@ -269,12 +273,12 @@ func (r *Repository) DeleteLanguage(ctx context.Context, id, userID uuid.UUID) e
 // --- work experience ------------------------------------------------------
 
 const experienceCols = `id, user_id, company, position, started_on, ended_on,
-	description, sort_order, raw_text, source, created_at, updated_at`
+	description, sort_order, raw_text, source, date_precision, created_at, updated_at`
 
 func scanExperience(row pgx.Row) (*WorkExperience, error) {
 	e := &WorkExperience{}
 	err := row.Scan(&e.ID, &e.UserID, &e.Company, &e.Position, &e.StartedOn, &e.EndedOn,
-		&e.Description, &e.SortOrder, &e.RawText, &e.Source, &e.CreatedAt, &e.UpdatedAt)
+		&e.Description, &e.SortOrder, &e.RawText, &e.Source, &e.DatePrecision, &e.CreatedAt, &e.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +297,7 @@ func (r *Repository) ListWorkExperience(ctx context.Context, userID uuid.UUID) (
 	for rows.Next() {
 		var e WorkExperience
 		if err := rows.Scan(&e.ID, &e.UserID, &e.Company, &e.Position, &e.StartedOn, &e.EndedOn,
-			&e.Description, &e.SortOrder, &e.RawText, &e.Source, &e.CreatedAt, &e.UpdatedAt); err != nil {
+			&e.Description, &e.SortOrder, &e.RawText, &e.Source, &e.DatePrecision, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -315,11 +319,12 @@ func (r *Repository) CreateWorkExperience(ctx context.Context, userID uuid.UUID,
 	// the latest one — and the re-sort moves a dated one to its place.
 	var id uuid.UUID
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO user_work_experience (user_id, company, position, started_on, ended_on, description, sort_order, source)
-		VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7, -1),'manual')
+		INSERT INTO user_work_experience
+			(user_id, company, position, started_on, ended_on, description, sort_order, source, date_precision)
+		VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7, -1),'manual',COALESCE($8, 'month'))
 		RETURNING id`,
 		userID, strings.TrimSpace(req.Company), blankToNil(req.Position),
-		started, ended, blankToNil(req.Description), req.SortOrder,
+		started, ended, blankToNil(req.Description), req.SortOrder, req.DatePrecision,
 	).Scan(&id); err != nil {
 		return nil, err
 	}
@@ -354,11 +359,12 @@ func (r *Repository) UpdateWorkExperience(ctx context.Context, id, userID uuid.U
 		UPDATE user_work_experience
 		SET company = $3, position = $4, started_on = $5, ended_on = $6,
 		    description = $7, sort_order = COALESCE($8, sort_order),
+		    date_precision = COALESCE($9, date_precision),
 		    -- An edited row is HR's now: a re-import must not replace it.
 		    source = 'manual'
 		WHERE id = $1 AND user_id = $2`,
 		id, userID, strings.TrimSpace(req.Company), blankToNil(req.Position),
-		started, ended, blankToNil(req.Description), req.SortOrder,
+		started, ended, blankToNil(req.Description), req.SortOrder, req.DatePrecision,
 	)
 	if err != nil {
 		return nil, err
@@ -384,6 +390,9 @@ func parseExperienceDates(req UpsertWorkExperienceRequest) (*time.Time, *time.Ti
 	}
 	if started != nil && ended != nil && ended.Before(*started) {
 		return nil, nil, fmt.Errorf("%w: ended_on is before started_on", ErrInvalidInput)
+	}
+	if p := req.DatePrecision; p != nil && *p != "month" && *p != "year" {
+		return nil, nil, fmt.Errorf("%w: date_precision must be month or year", ErrInvalidInput)
 	}
 	return started, ended, nil
 }

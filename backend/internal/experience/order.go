@@ -38,6 +38,9 @@ type Entry struct {
 	Description string
 	StartedOn   *time.Time
 	EndedOn     *time.Time
+	// YearPrecision: the dates stand for whole years (StartedOn/EndedOn hold
+	// 1 January), so a row "2012–2016" ends in December 2016, not January.
+	YearPrecision bool
 }
 
 // Basis says what decided a person's order.
@@ -201,6 +204,9 @@ func spanOf(e Entry, now time.Time) span {
 		}
 		if e.EndedOn != nil {
 			s.to = monthIndex(*e.EndedOn)
+			if e.YearPrecision {
+				s.to = int64(e.EndedOn.Year())*12 + 11
+			}
 		} else {
 			s.ongoing = true
 		}

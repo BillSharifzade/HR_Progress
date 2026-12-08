@@ -20,6 +20,7 @@ type DB interface {
 type Row struct {
 	ID        uuid.UUID
 	SortOrder int
+	Source    string
 	Entry
 }
 
@@ -30,12 +31,16 @@ func (r Row) Label() string {
 		s += " — " + r.Position
 	}
 	if r.StartedOn != nil || r.EndedOn != nil {
+		layout := "01.2006"
+		if r.YearPrecision {
+			layout = "2006"
+		}
 		from, to := "…", "по н.в."
 		if r.StartedOn != nil {
-			from = r.StartedOn.Format("01.2006")
+			from = r.StartedOn.Format(layout)
 		}
 		if r.EndedOn != nil {
-			to = r.EndedOn.Format("01.2006")
+			to = r.EndedOn.Format(layout)
 		}
 		s += " [" + from + "–" + to + "]"
 	}
@@ -63,7 +68,8 @@ type Change struct {
 // LoadRows returns a person's rows in the order the card shows them.
 func LoadRows(ctx context.Context, db DB, userID uuid.UUID) ([]Row, error) {
 	rows, err := db.Query(ctx, `
-		SELECT id, sort_order, company, coalesce(position, ''), coalesce(description, ''), started_on, ended_on
+		SELECT id, sort_order, source, company, coalesce(position, ''), coalesce(description, ''),
+		       started_on, ended_on, date_precision = 'year'
 		  FROM user_work_experience
 		 WHERE user_id = $1
 		 ORDER BY sort_order, started_on DESC NULLS LAST, created_at, id`, userID)
@@ -74,8 +80,8 @@ func LoadRows(ctx context.Context, db DB, userID uuid.UUID) ([]Row, error) {
 	var out []Row
 	for rows.Next() {
 		var r Row
-		if err := rows.Scan(&r.ID, &r.SortOrder, &r.Company, &r.Position, &r.Description,
-			&r.StartedOn, &r.EndedOn); err != nil {
+		if err := rows.Scan(&r.ID, &r.SortOrder, &r.Source, &r.Company, &r.Position, &r.Description,
+			&r.StartedOn, &r.EndedOn, &r.YearPrecision); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -83,7 +89,9 @@ func LoadRows(ctx context.Context, db DB, userID uuid.UUID) ([]Row, error) {
 	return out, rows.Err()
 }
 
-// Plan works out a person's new order without writing it.
+// Plan works out a person's new order without writing it. fromAnswer only
+// takes effect while every row is still the questionnaire parser's own: once
+// HR or a reviewed import has written a card, its order is the card order.
 func Plan(ctx context.Context, db DB, userID uuid.UUID, fromAnswer bool, now time.Time) (*Change, error) {
 	rows, err := LoadRows(ctx, db, userID)
 	if err != nil {
@@ -92,6 +100,9 @@ func Plan(ctx context.Context, db DB, userID uuid.UUID, fromAnswer bool, now tim
 	entries := make([]Entry, len(rows))
 	for i, r := range rows {
 		entries[i] = r.Entry
+		if r.Source != "form" {
+			fromAnswer = false
+		}
 	}
 	res := Order(entries, fromAnswer, now)
 	ch := &Change{UserID: userID, Before: rows, Basis: res.Basis, Reverse: res.Reversed}
