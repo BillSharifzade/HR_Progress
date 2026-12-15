@@ -205,11 +205,16 @@ func createEmployeeFromForm(ctx context.Context, tx pgx.Tx, fullName, department
 	if err != nil {
 		return uuid.Nil, err
 	}
-	var deptArg any
-	if ok {
-		deptArg = deptID
+	if !ok {
+		return CreateEmployee(ctx, tx, fullName, nil)
 	}
+	return CreateEmployee(ctx, tx, fullName, &deptID)
+}
 
+// CreateEmployee inserts a user who is in no HR system, placed in the given
+// department or left unplaced. See createEmployeeFromForm for what the account
+// looks like and why one_f_user_id stays NULL.
+func CreateEmployee(ctx context.Context, tx pgx.Tx, fullName string, deptID *uuid.UUID) (uuid.UUID, error) {
 	username, err := uniqueUsername(ctx, tx, fullName)
 	if err != nil {
 		return uuid.Nil, err
@@ -229,7 +234,7 @@ func createEmployeeFromForm(ctx context.Context, tx pgx.Tx, fullName, department
 			must_change_password, is_active)
 		VALUES ($1, $2, $3, $4, true, true)
 		RETURNING id`,
-		username, hash, strings.TrimSpace(fullName), deptArg,
+		username, hash, strings.TrimSpace(fullName), deptID,
 	).Scan(&id)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("insert user %q: %w", fullName, err)
