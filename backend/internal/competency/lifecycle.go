@@ -352,16 +352,32 @@ func (r *Repository) CountAssessees(ctx context.Context, periodID uuid.UUID) (in
 	return n, err
 }
 
-// SyncTalentProfiles stamps the publish date on the profile (FR-TP11 /
-// FR-AS11) of every assessee who actually has a result in the campaign.
-// Assessees without a single matrix mark are not marked 'passed'.
+// SyncTalentProfiles records on the profile (FR-TP11 / FR-AS11) when each
+// assessee with a result in the campaign was last assessed. Assessees without
+// a single matrix mark are not marked 'passed'.
+//
+// The date is the day of the person's latest mark, or the campaign's last day
+// when the marks carry none — never later than that last day or than now. A
+// campaign published as its marks come in so gets the day it was scored, and
+// one published long after it was held (results loaded from an archive) keeps
+// the day it was held rather than the day HR pressed «Опубликовать». A later
+// date already on the profile is left alone.
 func (r *Repository) SyncTalentProfiles(ctx context.Context, periodID uuid.UUID) error {
 	_, err := r.db.Exec(ctx, `
-		UPDATE users u SET last_assessment_at = now(), last_assessment_status = 'passed'
-		FROM assessment_assessees aa
-		WHERE aa.period_id = $1 AND aa.user_id = u.id
-		  AND EXISTS (SELECT 1 FROM assessment_consolidated ac
-		               WHERE ac.period_id = $1 AND ac.employee_id = u.id)`, periodID)
+		UPDATE users u
+		   SET last_assessment_at = GREATEST(u.last_assessment_at, LEAST(d.cap, COALESCE(d.marked, d.cap))),
+		       last_assessment_status = 'passed'
+		  FROM (SELECT aa.user_id,
+		               LEAST(now(), (p.period_end + time '12:00') AT TIME ZONE 'Asia/Dushanbe') AS cap,
+		               (SELECT max(s.assessed_at) FROM assessment_scores s
+		                 WHERE s.period_id = aa.period_id AND s.employee_id = aa.user_id
+		                   AND s.score IS NOT NULL) AS marked
+		          FROM assessment_assessees aa
+		          JOIN assessment_periods p ON p.id = aa.period_id
+		         WHERE aa.period_id = $1
+		           AND EXISTS (SELECT 1 FROM assessment_consolidated ac
+		                        WHERE ac.period_id = aa.period_id AND ac.employee_id = aa.user_id)) d
+		 WHERE d.user_id = u.id`, periodID)
 	return err
 }
 
