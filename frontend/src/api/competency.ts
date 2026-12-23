@@ -208,42 +208,6 @@ export async function transitionPeriod(
   return r.data;
 }
 
-// ── Learning groups (FR-AS13) ────────────────────────────────────────────────
-export async function listGroups(periodId: string): Promise<import('../types').LearningGroup[]> {
-  const r = await client.get<import('../types').LearningGroup[]>(`/assessment-periods/${periodId}/groups`);
-  return r.data ?? [];
-}
-
-export async function listGroupJournal(periodId: string): Promise<import('../types').GroupJournalEntry[]> {
-  const r = await client.get<import('../types').GroupJournalEntry[]>(`/assessment-periods/${periodId}/groups/journal`);
-  return r.data ?? [];
-}
-
-export async function regenerateGroups(periodId: string, groupSize?: number): Promise<import('../types').LearningGroup[]> {
-  const r = await client.post<import('../types').LearningGroup[]>(
-    `/assessment-periods/${periodId}/groups/regenerate`,
-    groupSize ? { group_size: groupSize } : {},
-  );
-  return r.data ?? [];
-}
-
-export async function moveGroupMember(
-  periodId: string,
-  userId: string,
-  toGroupId: string,
-): Promise<import('../types').LearningGroup[]> {
-  const r = await client.post<import('../types').LearningGroup[]>(`/assessment-periods/${periodId}/groups/move`, {
-    user_id: userId,
-    to_group_id: toGroupId,
-  });
-  return r.data ?? [];
-}
-
-export async function confirmGroups(periodId: string): Promise<import('../types').LearningGroup[]> {
-  const r = await client.post<import('../types').LearningGroup[]>(`/assessment-periods/${periodId}/groups/confirm`, {});
-  return r.data ?? [];
-}
-
 // ── Interpretation reference (FR-AS7.2) ──────────────────────────────────────
 export async function listInterpretations(params: {
   department_id?: string;

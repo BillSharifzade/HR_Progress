@@ -1,545 +1,190 @@
 package competency
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
+	"math"
 	"sort"
+	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 )
 
-var ErrMemberNotInPeriod = errors.New("user is not a member of any group in this period")
+// The grouping engine (FR-AS13): pure calculation, no database. Only assessor
+// marks take part; managers' marks never do.
 
-// rawAssessorScore is one assessor mark used by the grouping engine.
-type rawAssessorScore struct {
+const (
+	defaultGroupSize = 12
+	maxDevZones      = 3
+)
+
+// assessorMark is one assessor's mark of one competency.
+type assessorMark struct {
 	EmployeeID   uuid.UUID
+	PeriodID     uuid.UUID
 	CompetencyID uuid.UUID
 	Score        float64
+	// On is the day of the assessment, or the last day of the campaign when
+	// the mark carries no date.
+	On time.Time
 }
 
-// FormGroups (re)builds learning groups for a campaign from assessor scores
-// only (FR-AS13). Employees are ranked ascending by their mean assessor score
-// and chunked into groups of groupSize; each group gets its competency
-// analytics (strength + 2–3 dev zones). Existing groups are replaced.
-func (r *Repository) FormGroups(ctx context.Context, periodID uuid.UUID, groupSize int, actorID uuid.UUID) error {
-	if groupSize < 1 {
-		groupSize = 12
-	}
-	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
+type rankedPerson struct {
+	UserID   uuid.UUID
+	PeriodID uuid.UUID // the campaign the mean came from
+	Avg      float64
+}
 
-	// Assessees of this campaign.
-	assRows, err := tx.Query(ctx, `SELECT user_id FROM assessment_assessees WHERE period_id = $1`, periodID)
-	if err != nil {
-		return err
+type competencyStat struct {
+	CompetencyID  uuid.UUID
+	Avg, Min, Max float64
+}
+
+// latestOnly keeps one campaign per person: the one they were assessed in
+// last. Someone assessed twice within a set counts once, as they are now.
+func latestOnly(marks []assessorMark) []assessorMark {
+	type pick struct {
+		period uuid.UUID
+		on     time.Time
 	}
-	assessees := map[uuid.UUID]struct{}{}
-	for assRows.Next() {
-		var id uuid.UUID
-		if err := assRows.Scan(&id); err != nil {
-			assRows.Close()
-			return err
+	last := map[uuid.UUID]pick{}
+	for _, m := range marks {
+		cur, seen := last[m.EmployeeID]
+		if !seen || m.On.After(cur.on) || (m.On.Equal(cur.on) && m.PeriodID.String() > cur.period.String()) {
+			last[m.EmployeeID] = pick{m.PeriodID, m.On}
 		}
-		assessees[id] = struct{}{}
 	}
-	assRows.Close()
-
-	// Raw assessor scores for those assessees.
-	raw, err := fetchRawAssessorScores(ctx, tx, periodID)
-	if err != nil {
-		return err
+	out := make([]assessorMark, 0, len(marks))
+	for _, m := range marks {
+		if last[m.EmployeeID].period == m.PeriodID {
+			out = append(out, m)
+		}
 	}
+	return out
+}
 
-	// Per-employee mean over all assessor scores across all competencies.
+// rankPeople orders people by the mean of all their assessor marks, lowest
+// first. Expects marks that went through latestOnly.
+func rankPeople(marks []assessorMark) []rankedPerson {
 	type acc struct {
-		sum float64
-		n   int
+		period uuid.UUID
+		sum    float64
+		n      int
 	}
-	emp := map[uuid.UUID]*acc{}
-	for _, s := range raw {
-		if _, ok := assessees[s.EmployeeID]; !ok {
-			continue
-		}
-		a := emp[s.EmployeeID]
+	by := map[uuid.UUID]*acc{}
+	for _, m := range marks {
+		a := by[m.EmployeeID]
 		if a == nil {
-			a = &acc{}
-			emp[s.EmployeeID] = a
+			a = &acc{period: m.PeriodID}
+			by[m.EmployeeID] = a
 		}
-		a.sum += s.Score
+		a.sum += m.Score
 		a.n++
 	}
-
-	type ranked struct {
-		userID uuid.UUID
-		avg    float64
+	out := make([]rankedPerson, 0, len(by))
+	for id, a := range by {
+		out = append(out, rankedPerson{UserID: id, PeriodID: a.period, Avg: a.sum / float64(a.n)})
 	}
-	list := make([]ranked, 0, len(emp))
-	for id, a := range emp {
-		if a.n == 0 {
-			continue
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Avg != out[j].Avg {
+			return out[i].Avg < out[j].Avg
 		}
-		list = append(list, ranked{userID: id, avg: a.sum / float64(a.n)})
-	}
-	// Ascending by avg (ties broken by id for determinism).
-	sort.Slice(list, func(i, j int) bool {
-		if list[i].avg != list[j].avg {
-			return list[i].avg < list[j].avg
-		}
-		return list[i].userID.String() < list[j].userID.String()
+		return out[i].UserID.String() < out[j].UserID.String()
 	})
-
-	// Wipe previous groups for this campaign.
-	if _, err := tx.Exec(ctx, `DELETE FROM learning_groups WHERE period_id = $1`, periodID); err != nil {
-		return err
-	}
-
-	groupNo := 0
-	for start := 0; start < len(list); start += groupSize {
-		end := start + groupSize
-		if end > len(list) {
-			end = len(list)
-		}
-		chunk := list[start:end]
-		groupNo++
-
-		members := make([]uuid.UUID, 0, len(chunk))
-		scoreMin, scoreMax := chunk[0].avg, chunk[0].avg
-		for _, m := range chunk {
-			members = append(members, m.userID)
-			if m.avg < scoreMin {
-				scoreMin = m.avg
-			}
-			if m.avg > scoreMax {
-				scoreMax = m.avg
-			}
-		}
-
-		strengthComp, strengthScore, zones := analyzeGroup(raw, members)
-
-		var groupID uuid.UUID
-		var strengthArg any
-		if strengthComp != uuid.Nil {
-			strengthArg = strengthComp
-		}
-		err := tx.QueryRow(ctx, `
-			INSERT INTO learning_groups (period_id, group_no, score_min, score_max, strength_competency_id, strength_score)
-			VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-			periodID, groupNo, scoreMin, scoreMax, strengthArg, nullFloat(strengthScore)).Scan(&groupID)
-		if err != nil {
-			return err
-		}
-		for pos, m := range chunk {
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO learning_group_members (group_id, period_id, user_id, avg_score, position)
-				VALUES ($1, $2, $3, $4, $5)`, groupID, periodID, m.userID, m.avg, start+pos+1); err != nil {
-				return err
-			}
-		}
-		for rank, z := range zones {
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO learning_group_dev_zones (group_id, competency_id, avg_score, rank)
-				VALUES ($1, $2, $3, $4)`, groupID, z.compID, z.avg, rank+1); err != nil {
-				return err
-			}
-		}
-	}
-
-	if err := journalTx(ctx, tx, periodID, nil, "form_groups", map[string]any{
-		"group_size": groupSize, "groups": groupNo, "ranked": len(list),
-	}, actorID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return out
 }
 
-func fetchRawAssessorScores(ctx context.Context, q pgx.Tx, periodID uuid.UUID) ([]rawAssessorScore, error) {
-	rows, err := q.Query(ctx, `
-		SELECT s.employee_id, s.competency_id, s.score
-		FROM assessment_scores s
-		JOIN assessment_assessees aa ON aa.period_id = s.period_id AND aa.user_id = s.employee_id
-		WHERE s.period_id = $1 AND s.assessor_role = 'ASSESSOR' AND s.score IS NOT NULL`, periodID)
-	if err != nil {
-		return nil, err
+// cutGroups splits the ranking into consecutive groups; the last may be short.
+func cutGroups(list []rankedPerson, size int) [][]rankedPerson {
+	if size < 1 {
+		size = defaultGroupSize
 	}
-	defer rows.Close()
-	out := make([]rawAssessorScore, 0)
-	for rows.Next() {
-		var s rawAssessorScore
-		if err := rows.Scan(&s.EmployeeID, &s.CompetencyID, &s.Score); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
+	var out [][]rankedPerson
+	for start := 0; start < len(list); start += size {
+		end := min(start+size, len(list))
+		out = append(out, list[start:end])
 	}
-	return out, rows.Err()
+	return out
 }
 
-type zone struct {
-	compID uuid.UUID
-	avg    float64
-}
-
-// analyzeGroup computes the per-competency average over the given members and
-// returns the strongest competency and the 2–3 weakest (dev zones).
-func analyzeGroup(raw []rawAssessorScore, members []uuid.UUID) (uuid.UUID, float64, []zone) {
-	memberSet := map[uuid.UUID]struct{}{}
-	for _, m := range members {
-		memberSet[m] = struct{}{}
-	}
+// groupStats is what the given people scored per competency, weakest first.
+func groupStats(marks []assessorMark, members map[uuid.UUID]bool) []competencyStat {
 	type acc struct {
-		sum float64
-		n   int
+		sum, min, max float64
+		n             int
 	}
-	byComp := map[uuid.UUID]*acc{}
-	for _, s := range raw {
-		if _, ok := memberSet[s.EmployeeID]; !ok {
+	by := map[uuid.UUID]*acc{}
+	for _, m := range marks {
+		if !members[m.EmployeeID] {
 			continue
 		}
-		a := byComp[s.CompetencyID]
+		a := by[m.CompetencyID]
 		if a == nil {
-			a = &acc{}
-			byComp[s.CompetencyID] = a
+			a = &acc{min: m.Score, max: m.Score}
+			by[m.CompetencyID] = a
 		}
-		a.sum += s.Score
+		a.sum += m.Score
 		a.n++
+		a.min = math.Min(a.min, m.Score)
+		a.max = math.Max(a.max, m.Score)
 	}
-	if len(byComp) == 0 {
-		return uuid.Nil, 0, nil
+	out := make([]competencyStat, 0, len(by))
+	for id, a := range by {
+		out = append(out, competencyStat{CompetencyID: id, Avg: a.sum / float64(a.n), Min: a.min, Max: a.max})
 	}
-	avgs := make([]zone, 0, len(byComp))
-	for id, a := range byComp {
-		avgs = append(avgs, zone{compID: id, avg: a.sum / float64(a.n)})
-	}
-	// Strongest = highest avg.
-	sort.Slice(avgs, func(i, j int) bool {
-		if avgs[i].avg != avgs[j].avg {
-			return avgs[i].avg > avgs[j].avg
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Avg != out[j].Avg {
+			return out[i].Avg < out[j].Avg
 		}
-		return avgs[i].compID.String() < avgs[j].compID.String()
+		return out[i].CompetencyID.String() < out[j].CompetencyID.String()
 	})
-	strength := avgs[0]
-	// Weakest 2–3 = lowest avg.
-	asc := make([]zone, len(avgs))
-	copy(asc, avgs)
-	sort.Slice(asc, func(i, j int) bool {
-		if asc[i].avg != asc[j].avg {
-			return asc[i].avg < asc[j].avg
-		}
-		return asc[i].compID.String() < asc[j].compID.String()
-	})
-	n := 3
-	if len(asc) < n {
-		n = len(asc)
-	}
-	return strength.compID, strength.avg, asc[:n]
+	return out
 }
 
-func nullFloat(f float64) any {
-	if f == 0 {
-		return nil
+// strengthAndZones reads the strong side (highest mean) and the development
+// zones (up to three lowest) off groupStats. The strong side is never also a
+// zone, however few criteria the campaigns have.
+func strengthAndZones(stats []competencyStat) (*competencyStat, []competencyStat) {
+	if len(stats) == 0 {
+		return nil, nil
 	}
-	return f
+	strength := stats[len(stats)-1]
+	return &strength, stats[:min(maxDevZones, len(stats)-1)]
 }
 
-func journalTx(ctx context.Context, tx pgx.Tx, periodID uuid.UUID, groupID *uuid.UUID, action string, detail map[string]any, actorID uuid.UUID) error {
-	var raw []byte
-	if detail != nil {
-		raw, _ = json.Marshal(detail)
-	}
-	_, err := tx.Exec(ctx, `
-		INSERT INTO learning_group_journal (period_id, group_id, action, detail, actor_id)
-		VALUES ($1, $2, $3, $4, $5)`, periodID, groupID, action, raw, actorID)
-	return err
-}
+// sameScore compares a stored numeric(4,2) with a freshly computed mean.
+func sameScore(stored, now float64) bool { return math.Abs(stored-now) < 0.0051 }
 
-// ── Reads ────────────────────────────────────────────────────────────────────
-
-func (r *Repository) ListGroups(ctx context.Context, periodID uuid.UUID) ([]LearningGroup, error) {
-	rows, err := r.db.Query(ctx, `
-		SELECT g.id, g.period_id, g.group_no, g.score_min, g.score_max,
-		       g.strength_competency_id, c.name, g.strength_score, g.confirmed, g.formed_at
-		FROM learning_groups g
-		LEFT JOIN competencies c ON c.id = g.strength_competency_id
-		WHERE g.period_id = $1
-		ORDER BY g.group_no`, periodID)
-	if err != nil {
-		return nil, err
+// groupsStale reports whether forming the set again would start from other
+// numbers than the stored groups did: a mark, an assessee or a campaign's
+// list changed since. Manual moves do not count, they are not a change in data.
+func groupsStale(groups []LearningGroup, marks []assessorMark) bool {
+	now := map[uuid.UUID]float64{}
+	for _, p := range rankPeople(marks) {
+		now[p.UserID] = p.Avg
 	}
-	defer rows.Close()
-	groups := make([]LearningGroup, 0)
-	index := map[uuid.UUID]int{}
-	for rows.Next() {
-		var g LearningGroup
-		var strengthName *string
-		if err := rows.Scan(&g.ID, &g.PeriodID, &g.GroupNo, &g.ScoreMin, &g.ScoreMax,
-			&g.StrengthCompetencyID, &strengthName, &g.StrengthScore, &g.Confirmed, &g.FormedAt); err != nil {
-			return nil, err
+	stored := 0
+	for _, g := range groups {
+		members := map[uuid.UUID]bool{}
+		for _, m := range g.Members {
+			avg, ok := now[m.UserID]
+			if !ok || !sameScore(m.AvgScore, avg) {
+				return true
+			}
+			members[m.UserID] = true
+			stored++
 		}
-		if strengthName != nil {
-			g.StrengthName = *strengthName
+		fresh := map[uuid.UUID]competencyStat{}
+		for _, s := range groupStats(marks, members) {
+			fresh[s.CompetencyID] = s
 		}
-		g.Members = []GroupMember{}
-		g.DevZones = []DevZone{}
-		index[g.ID] = len(groups)
-		groups = append(groups, g)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(groups) == 0 {
-		return groups, nil
-	}
-
-	mRows, err := r.db.Query(ctx, `
-		SELECT m.id, m.group_id, m.user_id, u.full_name, m.avg_score, m.position
-		FROM learning_group_members m
-		JOIN users u ON u.id = m.user_id
-		WHERE m.period_id = $1
-		ORDER BY m.position`, periodID)
-	if err != nil {
-		return nil, err
-	}
-	for mRows.Next() {
-		var m GroupMember
-		if err := mRows.Scan(&m.ID, &m.GroupID, &m.UserID, &m.FullName, &m.AvgScore, &m.Position); err != nil {
-			mRows.Close()
-			return nil, err
+		if len(fresh) != len(g.Competencies) {
+			return true
 		}
-		if i, ok := index[m.GroupID]; ok {
-			groups[i].Members = append(groups[i].Members, m)
+		for _, c := range g.Competencies {
+			s, ok := fresh[c.CompetencyID]
+			if !ok || !sameScore(c.AvgScore, s.Avg) || !sameScore(c.MinScore, s.Min) || !sameScore(c.MaxScore, s.Max) {
+				return true
+			}
 		}
 	}
-	mRows.Close()
-
-	zRows, err := r.db.Query(ctx, `
-		SELECT z.group_id, z.competency_id, c.name, z.avg_score, z.rank
-		FROM learning_group_dev_zones z
-		JOIN learning_groups g ON g.id = z.group_id
-		JOIN competencies c ON c.id = z.competency_id
-		WHERE g.period_id = $1
-		ORDER BY z.rank`, periodID)
-	if err != nil {
-		return nil, err
-	}
-	defer zRows.Close()
-	for zRows.Next() {
-		var groupID uuid.UUID
-		var z DevZone
-		if err := zRows.Scan(&groupID, &z.CompetencyID, &z.CompetencyName, &z.AvgScore, &z.Rank); err != nil {
-			return nil, err
-		}
-		if i, ok := index[groupID]; ok {
-			groups[i].DevZones = append(groups[i].DevZones, z)
-		}
-	}
-	return groups, zRows.Err()
-}
-
-func (r *Repository) ListGroupJournal(ctx context.Context, periodID uuid.UUID) ([]GroupJournalEntry, error) {
-	rows, err := r.db.Query(ctx, `
-		SELECT id, group_id, action, detail::text, actor_id, at
-		FROM learning_group_journal
-		WHERE period_id = $1
-		ORDER BY at DESC
-		LIMIT 500`, periodID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]GroupJournalEntry, 0)
-	for rows.Next() {
-		var e GroupJournalEntry
-		if err := rows.Scan(&e.ID, &e.GroupID, &e.Action, &e.Detail, &e.ActorID, &e.At); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
-}
-
-// ── Manual edits (FR-AS13.11) ────────────────────────────────────────────────
-
-// MoveMember moves an employee to another group and recomputes analytics for
-// both affected groups. The move is journaled.
-func (r *Repository) MoveMember(ctx context.Context, periodID, userID, toGroupID uuid.UUID, actorID uuid.UUID) error {
-	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	var fromGroupID uuid.UUID
-	var avg float64
-	err = tx.QueryRow(ctx,
-		`SELECT group_id, avg_score FROM learning_group_members WHERE period_id = $1 AND user_id = $2`,
-		periodID, userID).Scan(&fromGroupID, &avg)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrMemberNotInPeriod
-	}
-	if err != nil {
-		return err
-	}
-	if fromGroupID == toGroupID {
-		return nil
-	}
-	// Verify target group belongs to the same campaign.
-	var ok bool
-	if err := tx.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM learning_groups WHERE id = $1 AND period_id = $2)`, toGroupID, periodID).Scan(&ok); err != nil {
-		return err
-	}
-	if !ok {
-		return ErrNotFound
-	}
-
-	if _, err := tx.Exec(ctx,
-		`UPDATE learning_group_members SET group_id = $1 WHERE period_id = $2 AND user_id = $3`,
-		toGroupID, periodID, userID); err != nil {
-		return err
-	}
-	raw, err := fetchRawAssessorScores(ctx, tx, periodID)
-	if err != nil {
-		return err
-	}
-	if err := recomputeGroup(ctx, tx, fromGroupID, raw); err != nil {
-		return err
-	}
-	if err := recomputeGroup(ctx, tx, toGroupID, raw); err != nil {
-		return err
-	}
-	if err := journalTx(ctx, tx, periodID, &toGroupID, "move_member", map[string]any{
-		"user_id": userID.String(), "from": fromGroupID.String(), "to": toGroupID.String(),
-	}, actorID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-func recomputeGroup(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, raw []rawAssessorScore) error {
-	rows, err := tx.Query(ctx, `SELECT user_id, avg_score FROM learning_group_members WHERE group_id = $1`, groupID)
-	if err != nil {
-		return err
-	}
-	members := []uuid.UUID{}
-	var min, max float64
-	first := true
-	for rows.Next() {
-		var id uuid.UUID
-		var avg float64
-		if err := rows.Scan(&id, &avg); err != nil {
-			rows.Close()
-			return err
-		}
-		members = append(members, id)
-		if first || avg < min {
-			min = avg
-		}
-		if first || avg > max {
-			max = avg
-		}
-		first = false
-	}
-	rows.Close()
-
-	if len(members) == 0 {
-		// Empty group: clear analytics.
-		_, err := tx.Exec(ctx, `DELETE FROM learning_group_dev_zones WHERE group_id = $1`, groupID)
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx,
-			`UPDATE learning_groups SET score_min = NULL, score_max = NULL, strength_competency_id = NULL, strength_score = NULL WHERE id = $1`,
-			groupID)
-		return err
-	}
-
-	strengthComp, strengthScore, zones := analyzeGroup(raw, members)
-	var strengthArg any
-	if strengthComp != uuid.Nil {
-		strengthArg = strengthComp
-	}
-	if _, err := tx.Exec(ctx,
-		`UPDATE learning_groups SET score_min = $2, score_max = $3, strength_competency_id = $4, strength_score = $5 WHERE id = $1`,
-		groupID, min, max, strengthArg, nullFloat(strengthScore)); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM learning_group_dev_zones WHERE group_id = $1`, groupID); err != nil {
-		return err
-	}
-	for rank, z := range zones {
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO learning_group_dev_zones (group_id, competency_id, avg_score, rank) VALUES ($1,$2,$3,$4)`,
-			groupID, z.compID, z.avg, rank+1); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (r *Repository) SetGroupSize(ctx context.Context, periodID uuid.UUID, size int) error {
-	tag, err := r.db.Exec(ctx,
-		`UPDATE assessment_periods SET group_size = $2, updated_at = now() WHERE id = $1`, periodID, size)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-func (r *Repository) ConfirmGroups(ctx context.Context, periodID uuid.UUID, actorID uuid.UUID) error {
-	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `UPDATE learning_groups SET confirmed = true WHERE period_id = $1`, periodID); err != nil {
-		return err
-	}
-	if err := journalTx(ctx, tx, periodID, nil, "confirm_groups", nil, actorID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-// ── Service layer ────────────────────────────────────────────────────────────
-
-func (s *Service) ListGroups(ctx context.Context, periodID uuid.UUID) ([]LearningGroup, error) {
-	return s.repo.ListGroups(ctx, periodID)
-}
-
-func (s *Service) ListGroupJournal(ctx context.Context, periodID uuid.UUID) ([]GroupJournalEntry, error) {
-	return s.repo.ListGroupJournal(ctx, periodID)
-}
-
-// RegenerateGroups re-runs grouping with the current (or a new) group size.
-func (s *Service) RegenerateGroups(ctx context.Context, periodID uuid.UUID, newSize *int, actorID uuid.UUID) error {
-	p, err := s.repo.GetPeriod(ctx, periodID)
-	if err != nil {
-		return ErrNotFound
-	}
-	if p.Status != StatusConfirmed && p.Status != StatusAdminReview {
-		return errors.New("groups can only be (re)formed while the campaign is in review or confirmed")
-	}
-	size := p.GroupSize
-	if newSize != nil && *newSize > 0 {
-		size = *newSize
-		if err := s.repo.SetGroupSize(ctx, periodID, size); err != nil {
-			return err
-		}
-	}
-	return s.repo.FormGroups(ctx, periodID, size, actorID)
-}
-
-func (s *Service) MoveMember(ctx context.Context, periodID, userID, toGroupID, actorID uuid.UUID) error {
-	return s.repo.MoveMember(ctx, periodID, userID, toGroupID, actorID)
-}
-
-func (s *Service) ConfirmGroups(ctx context.Context, periodID, actorID uuid.UUID) error {
-	return s.repo.ConfirmGroups(ctx, periodID, actorID)
+	return stored != len(now)
 }

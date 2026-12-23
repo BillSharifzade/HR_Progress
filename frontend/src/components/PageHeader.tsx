@@ -15,6 +15,7 @@ export function PageHeader({
     <div
       style={{
         display: 'flex',
+        flexWrap: 'wrap',
         justifyContent: 'space-between',
         alignItems: 'flex-start',
         gap: 16,
@@ -22,7 +23,7 @@ export function PageHeader({
         minHeight: 40,
       }}
     >
-      <div style={{ minWidth: 0, flex: 1 }}>
+      <div style={{ minWidth: 0, flex: '1 1 320px' }}>
         <Typography.Title level={3} style={{ margin: 0, lineHeight: '32px' }}>
           {title}
         </Typography.Title>
@@ -32,7 +33,7 @@ export function PageHeader({
           </div>
         )}
       </div>
-      {extra && <div style={{ flexShrink: 0 }}>{extra}</div>}
+      {extra && <div style={{ maxWidth: '100%' }}>{extra}</div>}
     </div>
   );
 }

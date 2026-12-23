@@ -457,8 +457,10 @@ func (s *Service) ListAssesseeAssessors(ctx context.Context, periodID uuid.UUID)
 	return s.repo.ListAssesseeAssessors(ctx, periodID)
 }
 
-// Transition validates and applies a campaign status change.
-func (s *Service) Transition(ctx context.Context, periodID uuid.UUID, to string, actorID uuid.UUID) (Period, error) {
+// Transition validates and applies a campaign status change. Confirming does
+// not form learning groups: they span campaigns, and only HR knows when the
+// last one of a round is confirmed (see FormGroupSet).
+func (s *Service) Transition(ctx context.Context, periodID uuid.UUID, to string) (Period, error) {
 	p, err := s.repo.GetPeriod(ctx, periodID)
 	if err != nil {
 		return Period{}, ErrNotFound
@@ -480,11 +482,6 @@ func (s *Service) Transition(ctx context.Context, periodID uuid.UUID, to string,
 		}
 		if n, _ := s.repo.CountAssessees(ctx, periodID); n == 0 {
 			return Period{}, ErrNoAssessees
-		}
-	case StatusConfirmed:
-		// Form learning groups on confirmation (FR-AS13: only assessor scores).
-		if err := s.repo.FormGroups(ctx, periodID, p.GroupSize, actorID); err != nil {
-			return Period{}, err
 		}
 	case StatusPublished:
 		if err := s.repo.SyncTalentProfiles(ctx, periodID); err != nil {

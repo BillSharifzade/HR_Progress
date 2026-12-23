@@ -1,6 +1,7 @@
 package competency
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -212,28 +213,69 @@ type InterpretationLookup struct {
 
 // ── Learning groups (FR-AS13) ────────────────────────────────────────────────
 
+// GroupSetSummary is one row of the list of sets.
+type GroupSetSummary struct {
+	ID          uuid.UUID  `json:"id"`
+	Title       string     `json:"title"`
+	GroupSize   int        `json:"group_size"`
+	FormedAt    time.Time  `json:"formed_at"`
+	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
+	Groups      int        `json:"groups"`
+	People      int        `json:"people"`
+	Campaigns   []string   `json:"campaigns"`
+}
+
+// GroupSet is a set of learning groups formed across campaigns.
+type GroupSet struct {
+	ID          uuid.UUID         `json:"id"`
+	Title       string            `json:"title"`
+	GroupSize   int               `json:"group_size"`
+	FormedAt    time.Time         `json:"formed_at"`
+	ConfirmedAt *time.Time        `json:"confirmed_at,omitempty"`
+	Campaigns   []GroupCampaign   `json:"campaigns"`
+	Groups      []LearningGroup   `json:"groups"`
+	Ungrouped   []UngroupedPerson `json:"ungrouped"`
+	// Stale: marks or assessees changed after the groups were formed.
+	Stale bool `json:"stale"`
+}
+
+// GroupCampaign is a campaign as a source of groups.
+type GroupCampaign struct {
+	ID          uuid.UUID  `json:"id"`
+	Title       string     `json:"title"`
+	Status      string     `json:"status"`
+	PeriodStart time.Time  `json:"period_start"`
+	PeriodEnd   time.Time  `json:"period_end"`
+	People      int        `json:"people"`
+	Ranked      int        `json:"ranked"` // people with assessor marks
+	Ready       bool       `json:"ready"`  // results confirmed
+	SetID       *uuid.UUID `json:"set_id,omitempty"`
+	SetTitle    *string    `json:"set_title,omitempty"`
+}
+
 type LearningGroup struct {
-	ID                   uuid.UUID     `json:"id"`
-	PeriodID             uuid.UUID     `json:"period_id"`
-	GroupNo              int           `json:"group_no"`
-	ScoreMin             *float64      `json:"score_min,omitempty"`
-	ScoreMax             *float64      `json:"score_max,omitempty"`
-	StrengthCompetencyID *uuid.UUID    `json:"strength_competency_id,omitempty"`
-	StrengthName         string        `json:"strength_name,omitempty"`
-	StrengthScore        *float64      `json:"strength_score,omitempty"`
-	Confirmed            bool          `json:"confirmed"`
-	FormedAt             time.Time     `json:"formed_at"`
-	Members              []GroupMember `json:"members"`
-	DevZones             []DevZone     `json:"dev_zones"`
+	ID                   uuid.UUID         `json:"id"`
+	GroupNo              int               `json:"group_no"`
+	ScoreMin             *float64          `json:"score_min,omitempty"`
+	ScoreMax             *float64          `json:"score_max,omitempty"`
+	StrengthCompetencyID *uuid.UUID        `json:"strength_competency_id,omitempty"`
+	StrengthName         string            `json:"strength_name,omitempty"`
+	StrengthScore        *float64          `json:"strength_score,omitempty"`
+	Members              []GroupMember     `json:"members"`
+	DevZones             []DevZone         `json:"dev_zones"`
+	Competencies         []GroupCompetency `json:"competencies"` // weakest first
 }
 
 type GroupMember struct {
-	ID       uuid.UUID `json:"id"`
-	GroupID  uuid.UUID `json:"group_id"`
-	UserID   uuid.UUID `json:"user_id"`
-	FullName string    `json:"full_name,omitempty"`
-	AvgScore float64   `json:"avg_score"`
-	Position int       `json:"position"`
+	ID             uuid.UUID `json:"id"`
+	GroupID        uuid.UUID `json:"group_id"`
+	UserID         uuid.UUID `json:"user_id"`
+	FullName       string    `json:"full_name"`
+	IsActive       bool      `json:"is_active"`
+	DepartmentCode string    `json:"department_code,omitempty"`
+	DepartmentName string    `json:"department_name,omitempty"`
+	AvgScore       float64   `json:"avg_score"`
+	Position       int       `json:"position"` // place in the set's ranking
 }
 
 type DevZone struct {
@@ -243,22 +285,41 @@ type DevZone struct {
 	Rank           int       `json:"rank"`
 }
 
+type GroupCompetency struct {
+	CompetencyID   uuid.UUID `json:"competency_id"`
+	CompetencyName string    `json:"competency_name"`
+	AvgScore       float64   `json:"avg_score"`
+	MinScore       float64   `json:"min_score"`
+	MaxScore       float64   `json:"max_score"`
+}
+
+// UngroupedPerson was in a campaign of the set but has no assessor marks.
+type UngroupedPerson struct {
+	UserID         uuid.UUID `json:"user_id"`
+	FullName       string    `json:"full_name"`
+	IsActive       bool      `json:"is_active"`
+	DepartmentCode string    `json:"department_code,omitempty"`
+	DepartmentName string    `json:"department_name,omitempty"`
+	CampaignTitle  string    `json:"campaign_title"`
+}
+
+type FormGroupSetRequest struct {
+	Title     string      `json:"title"      validate:"required,max=200"`
+	GroupSize int         `json:"group_size" validate:"omitempty,min=1,max=100"`
+	PeriodIDs []uuid.UUID `json:"period_ids" validate:"required,min=1"`
+}
+
 type MoveMemberRequest struct {
 	UserID    uuid.UUID `json:"user_id"        validate:"required"`
 	ToGroupID uuid.UUID `json:"to_group_id"    validate:"required"`
 }
 
-type SetGroupSizeRequest struct {
-	GroupSize int `json:"group_size" validate:"required,min=1"`
-}
-
 type GroupJournalEntry struct {
-	ID      uuid.UUID  `json:"id"`
-	GroupID *uuid.UUID `json:"group_id,omitempty"`
-	Action  string     `json:"action"`
-	Detail  *string    `json:"detail,omitempty"`
-	ActorID *uuid.UUID `json:"actor_id,omitempty"`
-	At      time.Time  `json:"at"`
+	ID        uuid.UUID       `json:"id"`
+	Action    string          `json:"action"`
+	Detail    json.RawMessage `json:"detail,omitempty"`
+	ActorName string          `json:"actor_name,omitempty"`
+	At        time.Time       `json:"at"`
 }
 
 type Score struct {

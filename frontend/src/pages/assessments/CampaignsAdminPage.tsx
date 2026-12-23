@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import {
-  Button, Card, DatePicker, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tag,
+  Button, Card, DatePicker, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag,
   Tooltip, message,
 } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
@@ -85,7 +85,6 @@ export function CampaignsAdminPage() {
       range: [dayjs(p.period_start), dayjs(p.period_end)],
       department_ids: p.department_ids ?? [],
       section_ids: p.section_ids ?? [],
-      group_size: p.group_size,
     });
     setOpen(true);
   };
@@ -98,7 +97,6 @@ export function CampaignsAdminPage() {
       section_ids: v.section_ids ?? [],
       period_start: v.range[0].format('YYYY-MM-DD'),
       period_end: v.range[1].format('YYYY-MM-DD'),
-      group_size: v.group_size ?? 12,
       title: v.title,
     };
     if (editing) {
@@ -124,7 +122,6 @@ export function CampaignsAdminPage() {
       render: (_: unknown, r: AssessmentPeriod) =>
         formatPeriodRange(r.period_start, r.period_end),
     },
-    { title: 'Размер группы', dataIndex: 'group_size', key: 'group_size', width: 130 },
     {
       title: '', key: 'actions', width: 260,
       render: (_: unknown, r: AssessmentPeriod) => (
@@ -138,7 +135,7 @@ export function CampaignsAdminPage() {
           ) : (
             <Popconfirm
               title="Удалить кампанию?"
-              description="Оценки, участники и группы этой кампании будут удалены безвозвратно."
+              description="Оценки и участники этой кампании будут удалены безвозвратно."
               onConfirm={() => deleteMut.mutate(r.id)}
               okText="Удалить"
               okButtonProps={{ danger: true }}
@@ -175,25 +172,20 @@ export function CampaignsAdminPage() {
         okText={editing ? 'Сохранить' : 'Создать'}
         width={640}
       >
-        <Form form={form} layout="vertical" initialValues={{ group_size: 12 }}>
+        <Form form={form} layout="vertical">
           <Form.Item name="title" label="Название" rules={[{ required: true, message: 'Укажите название' }]}>
             <Input placeholder="Ассессмент Q3 2026" />
           </Form.Item>
           <Form.Item name="range" label="Период проведения" rules={[{ required: true, message: 'Укажите даты' }]}>
             <DatePicker.RangePicker format="DD.MM.YYYY" style={{ width: '100%' }} />
           </Form.Item>
-          <Space style={{ display: 'flex' }} align="start">
-            <Form.Item name="department_ids" label="Департаменты" style={{ flex: 1, minWidth: 260 }}>
-              <Select
-                mode="multiple" allowClear placeholder="Выберите департаменты"
-                options={departments.map(d => ({ value: d.id, label: d.name }))}
-                optionFilterProp="label"
-              />
-            </Form.Item>
-            <Form.Item name="group_size" label="Размер группы">
-              <InputNumber min={1} max={100} />
-            </Form.Item>
-          </Space>
+          <Form.Item name="department_ids" label="Департаменты">
+            <Select
+              mode="multiple" allowClear placeholder="Выберите департаменты"
+              options={departments.map(d => ({ value: d.id, label: d.name }))}
+              optionFilterProp="label"
+            />
+          </Form.Item>
           <Form.Item name="section_ids" label="Отделы (опционально)">
             <Select
               mode="multiple" allowClear placeholder="Выберите отделы"

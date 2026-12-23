@@ -9,3 +9,8 @@ export function isAdmin(user: User | null | undefined): boolean {
 export function canEditWorkers(user: User | null | undefined): boolean {
   return isAdmin(user);
 }
+
+// Learning groups: read by HR_ADMIN and AtS, changed by HR_ADMIN only.
+export function canSeeLearningGroups(user: User | null | undefined): boolean {
+  return isAdmin(user) || !!user?.roles.includes('ATS');
+}

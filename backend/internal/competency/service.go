@@ -368,6 +368,13 @@ func (s *Service) DeletePeriod(ctx context.Context, id uuid.UUID) error {
 	if p.Status == StatusPublished {
 		return ErrPeriodPublished
 	}
+	set, err := s.repo.groupSetOfPeriod(ctx, id)
+	if err != nil {
+		return err
+	}
+	if set != "" {
+		return setErr("IN_GROUP_SET", "Кампания входит в набор групп обучения «%s». Сначала сформируйте его без неё", set)
+	}
 	return s.repo.DeletePeriod(ctx, id)
 }
 

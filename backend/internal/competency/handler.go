@@ -91,17 +91,12 @@ func (h *Handler) Mount(r chi.Router, jwt *auth.JWTIssuer) {
 			r.With(requireAdmin).Put("/assessees/{user_id}/assessors", h.setAssesseeAssessors)
 			// Lifecycle (Section 5, FR-AS9, FR-AS10)
 			r.With(requireAdmin).Post("/transition", h.transitionPeriod)
-			// Learning groups (FR-AS13)
-			r.Get("/groups", h.listGroups)
-			r.Get("/groups/journal", h.listGroupJournal)
-			r.With(requireAdmin).Post("/groups/regenerate", h.regenerateGroups)
-			r.With(requireAdmin).Post("/groups/move", h.moveGroupMember)
-			r.With(requireAdmin).Post("/groups/confirm", h.confirmGroups)
-
 			r.Get("/my-scores", h.listMyScores)
 			r.With(requireAdminOrATS).Get("/consolidated", h.listConsolidated)
 		})
 	})
+
+	h.mountGroupSets(r, jwt)
 
 	// Interpretation reference / справочник (FR-AS7.2)
 	r.Route("/interpretations", func(r chi.Router) {
@@ -554,6 +549,8 @@ func (h *Handler) deletePeriod(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrPeriodPublished):
 			httpx.WriteError(w, http.StatusConflict, "PUBLISHED",
 				"опубликованную кампанию удалить нельзя")
+		case errors.As(err, new(*GroupSetError)):
+			writeGroupSetError(w, err)
 		default:
 			httpx.WriteError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
 		}

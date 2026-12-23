@@ -319,8 +319,9 @@ func (r *Repository) UpdatePeriod(ctx context.Context, id uuid.UUID, p Period) (
 }
 
 // DeletePeriod removes a campaign outright. Every child table (scores,
-// participants, criteria, assessees, targeting, learning groups, consolidated
-// marks) declares ON DELETE CASCADE, so the whole campaign goes with it.
+// participants, criteria, assessees, targeting, consolidated marks) declares
+// ON DELETE CASCADE, so the whole campaign goes with it. Learning groups do
+// not: a campaign that a set of groups was formed from cannot be deleted.
 func (r *Repository) DeletePeriod(ctx context.Context, id uuid.UUID) error {
 	tag, err := r.db.Exec(ctx, `DELETE FROM assessment_periods WHERE id = $1`, id)
 	if err != nil {

@@ -181,8 +181,7 @@ func (h *Handler) transitionPeriod(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "BAD_JSON", "invalid JSON")
 		return
 	}
-	p, _ := auth.PrincipalFrom(r.Context())
-	period, err := h.svc.Transition(r.Context(), periodID, body.To, p.UserID)
+	period, err := h.svc.Transition(r.Context(), periodID, body.To)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrNotFound):
@@ -199,116 +198,6 @@ func (h *Handler) transitionPeriod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, period)
-}
-
-// ── Learning groups (FR-AS13) ────────────────────────────────────────────────
-
-func (h *Handler) listGroups(w http.ResponseWriter, r *http.Request) {
-	periodID, err := uuid.Parse(chi.URLParam(r, "period_id"))
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "BAD_PARAM", "invalid period_id")
-		return
-	}
-	// Groups are visible to Admin and AtS/Отдел развития (Section 6).
-	p, _ := auth.PrincipalFrom(r.Context())
-	if !p.HasRole("HR_ADMIN") && !p.HasRole("ATS") {
-		httpx.WriteError(w, http.StatusForbidden, "FORBIDDEN", "только Администратор или AtS")
-		return
-	}
-	out, err := h.svc.ListGroups(r.Context(), periodID)
-	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, out)
-}
-
-func (h *Handler) listGroupJournal(w http.ResponseWriter, r *http.Request) {
-	periodID, err := uuid.Parse(chi.URLParam(r, "period_id"))
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "BAD_PARAM", "invalid period_id")
-		return
-	}
-	p, _ := auth.PrincipalFrom(r.Context())
-	if !p.HasRole("HR_ADMIN") && !p.HasRole("ATS") {
-		httpx.WriteError(w, http.StatusForbidden, "FORBIDDEN", "только Администратор или AtS")
-		return
-	}
-	out, err := h.svc.ListGroupJournal(r.Context(), periodID)
-	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, out)
-}
-
-func (h *Handler) regenerateGroups(w http.ResponseWriter, r *http.Request) {
-	periodID, err := uuid.Parse(chi.URLParam(r, "period_id"))
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "BAD_PARAM", "invalid period_id")
-		return
-	}
-	var body struct {
-		GroupSize *int `json:"group_size"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	p, _ := auth.PrincipalFrom(r.Context())
-	if err := h.svc.RegenerateGroups(r.Context(), periodID, body.GroupSize, p.UserID); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			httpx.WriteError(w, http.StatusNotFound, "NOT_FOUND", "period not found")
-			return
-		}
-		httpx.WriteError(w, http.StatusUnprocessableEntity, "INVALID", err.Error())
-		return
-	}
-	out, _ := h.svc.ListGroups(r.Context(), periodID)
-	httpx.WriteJSON(w, http.StatusOK, out)
-}
-
-func (h *Handler) moveGroupMember(w http.ResponseWriter, r *http.Request) {
-	periodID, err := uuid.Parse(chi.URLParam(r, "period_id"))
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "BAD_PARAM", "invalid period_id")
-		return
-	}
-	var req MoveMemberRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "BAD_JSON", "invalid JSON")
-		return
-	}
-	if err := h.validate.Struct(req); err != nil {
-		httpx.WriteError(w, http.StatusUnprocessableEntity, "VALIDATION", err.Error())
-		return
-	}
-	p, _ := auth.PrincipalFrom(r.Context())
-	if err := h.svc.MoveMember(r.Context(), periodID, req.UserID, req.ToGroupID, p.UserID); err != nil {
-		switch {
-		case errors.Is(err, ErrMemberNotInPeriod):
-			httpx.WriteError(w, http.StatusNotFound, "NOT_MEMBER", "сотрудник не входит в группы кампании")
-		case errors.Is(err, ErrNotFound):
-			httpx.WriteError(w, http.StatusNotFound, "NOT_FOUND", "целевая группа не найдена")
-		default:
-			httpx.WriteError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
-		}
-		return
-	}
-	out, _ := h.svc.ListGroups(r.Context(), periodID)
-	httpx.WriteJSON(w, http.StatusOK, out)
-}
-
-func (h *Handler) confirmGroups(w http.ResponseWriter, r *http.Request) {
-	periodID, err := uuid.Parse(chi.URLParam(r, "period_id"))
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "BAD_PARAM", "invalid period_id")
-		return
-	}
-	p, _ := auth.PrincipalFrom(r.Context())
-	if err := h.svc.ConfirmGroups(r.Context(), periodID, p.UserID); err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
-		return
-	}
-	out, _ := h.svc.ListGroups(r.Context(), periodID)
-	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 // ── Interpretation reference (FR-AS7.2) ──────────────────────────────────────

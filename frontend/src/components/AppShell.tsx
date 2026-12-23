@@ -9,6 +9,7 @@ import {
   RiseOutlined,
   BarChartOutlined,
   SolutionOutlined,
+  ClusterOutlined,
   FileTextOutlined,
   SettingOutlined,
   UserOutlined,
@@ -19,6 +20,7 @@ import {
 import { Link, useLocation } from 'react-router-dom';
 
 import { useAuth } from '../auth/useAuth';
+import { canSeeLearningGroups } from '../auth/permissions';
 import { useThemeMode } from '../theme/ThemeContext';
 import { ThemeToggle } from './ThemeToggle';
 import { ActivePeriodNotifier } from './ActivePeriodBanner';
@@ -69,6 +71,12 @@ export function AppShell({ children }: { children: ReactNode }) {
     </Link>
   );
 
+  const learningGroups = {
+    key: '/learning-groups',
+    icon: <ClusterOutlined />,
+    label: <Link to="/learning-groups">Группы обучения</Link>,
+  };
+
   const items = isAdmin
     ? [
         { key: '/', icon: <DashboardOutlined />, label: <Link to="/">Дашборд</Link> },
@@ -76,6 +84,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         { key: '/competencies', icon: <AppstoreOutlined />, label: <Link to="/competencies">Компетенции</Link> },
         { key: '/assessments', icon: <RiseOutlined />, label: assessmentsLabel },
         { key: '/admin/assessments', icon: <SolutionOutlined />, label: <Link to="/admin/assessments">Кампании</Link> },
+        learningGroups,
         { key: '/interpretations', icon: <FileTextOutlined />, label: <Link to="/interpretations">Интерпретации</Link> },
         { key: '/my-results', icon: <BarChartOutlined />, label: <Link to="/my-results">Мои результаты</Link> },
         { key: '/development', icon: <RiseOutlined />, label: 'Развитие', disabled: true },
@@ -87,6 +96,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         { key: '/workers', icon: <TeamOutlined />, label: <Link to="/workers">Сотрудники</Link> },
         { key: '/competencies', icon: <AppstoreOutlined />, label: <Link to="/competencies">Компетенции</Link> },
         ...(isEvaluator ? [{ key: '/assessments', icon: <RiseOutlined />, label: assessmentsLabel }] : []),
+        ...(canSeeLearningGroups(user) ? [learningGroups] : []),
         { key: '/my-results', icon: <BarChartOutlined />, label: <Link to="/my-results">Мои результаты</Link> },
         { key: '/development', icon: <RiseOutlined />, label: 'Развитие', disabled: true },
       ];

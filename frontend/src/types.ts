@@ -441,8 +441,12 @@ export interface GroupMember {
   id: string;
   group_id: string;
   user_id: string;
-  full_name?: string;
+  full_name: string;
+  is_active: boolean;
+  department_code?: string;
+  department_name?: string;
   avg_score: number;
+  /** Place in the ranking of the whole set, lowest mean first. */
   position: number;
 }
 
@@ -453,27 +457,90 @@ export interface DevZone {
   rank: number;
 }
 
+export interface GroupCompetency {
+  competency_id: string;
+  competency_name: string;
+  avg_score: number;
+  min_score: number;
+  max_score: number;
+}
+
 export interface LearningGroup {
   id: string;
-  period_id: string;
   group_no: number;
   score_min?: number | null;
   score_max?: number | null;
   strength_competency_id?: string | null;
   strength_name?: string;
   strength_score?: number | null;
-  confirmed: boolean;
-  formed_at: string;
   members: GroupMember[];
   dev_zones: DevZone[];
+  /** Weakest first. */
+  competencies: GroupCompetency[];
+}
+
+/** A campaign as a source of learning groups. */
+export interface GroupCampaign {
+  id: string;
+  title: string;
+  status: CampaignStatus;
+  period_start: string;
+  period_end: string;
+  people: number;
+  /** People with assessor marks: only they are grouped. */
+  ranked: number;
+  /** Results are confirmed, so groups can be formed from them. */
+  ready: boolean;
+  set_id?: string | null;
+  set_title?: string | null;
+}
+
+export interface UngroupedPerson {
+  user_id: string;
+  full_name: string;
+  is_active: boolean;
+  department_code?: string;
+  department_name?: string;
+  campaign_title: string;
+}
+
+export interface GroupSetSummary {
+  id: string;
+  title: string;
+  group_size: number;
+  formed_at: string;
+  confirmed_at?: string | null;
+  groups: number;
+  people: number;
+  campaigns: string[];
+}
+
+export interface GroupSet {
+  id: string;
+  title: string;
+  group_size: number;
+  formed_at: string;
+  confirmed_at?: string | null;
+  campaigns: GroupCampaign[];
+  groups: LearningGroup[];
+  ungrouped: UngroupedPerson[];
+  /** Marks or assessees changed after the groups were formed. */
+  stale: boolean;
 }
 
 export interface GroupJournalEntry {
   id: string;
-  group_id?: string | null;
   action: string;
-  detail?: string | null;
-  actor_id?: string | null;
+  detail?: {
+    group_size?: number;
+    groups?: number;
+    ranked?: number;
+    campaigns?: string[];
+    user?: string;
+    from?: number | string;
+    to?: number | string;
+  };
+  actor_name?: string;
   at: string;
 }
 

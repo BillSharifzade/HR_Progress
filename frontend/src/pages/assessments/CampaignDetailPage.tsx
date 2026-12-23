@@ -1,12 +1,11 @@
 import { useMemo, useState } from 'react';
 import {
-  Alert, Button, Card, Col, Empty, InputNumber, Popconfirm, Row, Select, Space, Statistic,
-  Table, Tabs, Tag, Timeline, Typography, message,
+  Alert, Button, Card, Col, InputNumber, Popconfirm, Row, Select, Space,
+  Table, Tabs, Tag, Typography, message,
 } from 'antd';
-import { ArrowLeftOutlined, ReloadOutlined, TeamOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
-import dayjs from 'dayjs';
 import { formatPeriodRange } from '../../utils/period';
 
 import { PageHeader } from '../../components/PageHeader';
@@ -14,10 +13,10 @@ import { PageSkeleton } from '../../components/PageSkeleton';
 import {
   getPeriodWithScores, setCriteria, listCompetencies, listAssessees, addAssessees, removeAssessee,
   listAssesseeAssessors, setAssesseeAssessors, listUsersWithRole, transitionPeriod,
-  listGroups, regenerateGroups, moveGroupMember, confirmGroups, listGroupJournal, listAllDepartments,
+  listAllDepartments,
 } from '../../api/competency';
 import { listWorkers, listSections } from '../../api/workers';
-import type { Assessee, CampaignStatus, Criterion, LearningGroup } from '../../types';
+import type { Assessee, CampaignStatus, Criterion } from '../../types';
 import { CampaignStatusColor, CampaignStatusLabel } from '../../types';
 import { CampaignResultsTab } from './CampaignResultsTab';
 
@@ -43,6 +42,9 @@ export function CampaignDetailPage() {
     qc.invalidateQueries({ queryKey: ['period', pid] });
     qc.invalidateQueries({ queryKey: ['admin-periods'] });
     qc.invalidateQueries({ queryKey: ['period-results', pid] });
+    // Which campaigns learning groups can be formed from depends on the status.
+    qc.invalidateQueries({ queryKey: ['group-campaigns'] });
+    qc.invalidateQueries({ queryKey: ['group-set'] });
   };
 
   const { data: pw, isLoading } = useQuery({ queryKey: ['period', pid], queryFn: () => getPeriodWithScores(pid) });
@@ -69,7 +71,6 @@ export function CampaignDetailPage() {
             <Text type="secondary">
               {formatPeriodRange(period.period_start, period.period_end)}
             </Text>
-            <Text type="secondary">Размер группы: {period.group_size}</Text>
           </Space>
         }
         extra={
@@ -87,6 +88,9 @@ export function CampaignDetailPage() {
                 </Button>
               </Popconfirm>
             ))}
+            {(status === 'confirmed' || status === 'published') && (
+              <Button onClick={() => navigate('/learning-groups')}>Группы обучения</Button>
+            )}
             <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/admin/assessments')}>К списку</Button>
           </Space>
         }
@@ -99,8 +103,6 @@ export function CampaignDetailPage() {
           { key: 'criteria', label: 'Критерии', children: <CriteriaTab pid={pid} criteria={pw.criteria ?? []} competencies={competencies} onChange={invalidate} /> },
           { key: 'assessees', label: 'Участники', children: <AssesseesTab pid={pid} /> },
           { key: 'assessors', label: 'Асессоры', children: <AssessorsTab pid={pid} /> },
-          { key: 'groups', label: 'Группы обучения', children: <GroupsTab pid={pid} groupSize={period.group_size} /> },
-          { key: 'journal', label: 'Журнал групп', children: <JournalTab pid={pid} /> },
         ]}
       />
     </>
@@ -288,127 +290,6 @@ function AssessorsTab({ pid }: { pid: string }) {
             ),
           },
         ]}
-      />
-    </Card>
-  );
-}
-
-// ── Groups tab (FR-AS13) ─────────────────────────────────────────────────────
-function GroupsTab({ pid, groupSize }: { pid: string; groupSize: number }) {
-  const qc = useQueryClient();
-  const [msg, ctx] = message.useMessage();
-  const [size, setSize] = useState(groupSize);
-  const { data: groups = [] } = useQuery({ queryKey: ['groups', pid], queryFn: () => listGroups(pid) });
-
-  const refresh = () => qc.invalidateQueries({ queryKey: ['groups', pid] });
-
-  const regen = useMutation({
-    mutationFn: () => regenerateGroups(pid, size),
-    onSuccess: () => { msg.success('Группы переформированы'); refresh(); },
-    onError: (e: any) => msg.error(e?.response?.data?.error?.message ?? 'Ошибка'),
-  });
-  const move = useMutation({
-    mutationFn: (p: { userId: string; toGroupId: string }) => moveGroupMember(pid, p.userId, p.toGroupId),
-    onSuccess: () => { msg.success('Перемещено'); refresh(); },
-    onError: () => msg.error('Не удалось переместить'),
-  });
-  const confirm = useMutation({
-    mutationFn: () => confirmGroups(pid),
-    onSuccess: () => { msg.success('Группы подтверждены'); refresh(); },
-  });
-
-  const groupOptions = groups.map(g => ({ value: g.id, label: `Группа ${g.group_no}` }));
-
-  return (
-    <>
-      {ctx}
-      <Space style={{ marginBottom: 16 }}>
-        <Text>Размер группы:</Text>
-        <InputNumber min={1} max={100} value={size} onChange={(v) => setSize(v ?? 12)} />
-        <Button icon={<ReloadOutlined />} onClick={() => regen.mutate()} loading={regen.isPending}>
-          Сформировать заново
-        </Button>
-        <Popconfirm title="Подтвердить распределение групп?" onConfirm={() => confirm.mutate()} okText="Да" cancelText="Нет">
-          <Button type="primary">Подтвердить группы</Button>
-        </Popconfirm>
-      </Space>
-
-      {groups.length === 0 ? (
-        <Empty description="Группы ещё не сформированы. Подтвердите кампанию или нажмите «Сформировать заново»." />
-      ) : (
-        <Row gutter={[16, 16]}>
-          {groups.map((g: LearningGroup) => (
-            <Col span={12} key={g.id}>
-              <Card
-                size="small"
-                title={<Space><TeamOutlined />{`Группа ${g.group_no}`}{g.confirmed && <Tag color="green">подтв.</Tag>}</Space>}
-                extra={<Text type="secondary">{g.members.length} чел.</Text>}
-              >
-                <Row gutter={8} style={{ marginBottom: 8 }}>
-                  <Col span={12}>
-                    <Statistic title="Диапазон баллов"
-                      value={`${(g.score_min ?? 0).toFixed(2)} – ${(g.score_max ?? 0).toFixed(2)}`}
-                      valueStyle={{ fontSize: 16 }} />
-                  </Col>
-                  <Col span={12}>
-                    <Statistic title="Сильная сторона"
-                      value={g.strength_name ? `${g.strength_name} (${(g.strength_score ?? 0).toFixed(1)})` : '—'}
-                      valueStyle={{ fontSize: 14, color: '#52c41a' }} />
-                  </Col>
-                </Row>
-                <div style={{ marginBottom: 8 }}>
-                  <Text type="secondary" style={{ fontSize: 12 }}>Приоритетные зоны развития:</Text>
-                  <div>
-                    {g.dev_zones.length === 0 ? <Text type="secondary">—</Text> :
-                      g.dev_zones.map(z => (
-                        <Tag color="orange" key={z.competency_id}>{z.competency_name} — {z.avg_score.toFixed(1)}</Tag>
-                      ))}
-                  </div>
-                </div>
-                <Table
-                  rowKey="id" size="small" pagination={false} showHeader={false}
-                  dataSource={g.members}
-                  columns={[
-                    { title: '#', dataIndex: 'position', key: 'pos', width: 36, render: (p: number) => <Text type="secondary">{p}</Text> },
-                    { title: 'ФИО', dataIndex: 'full_name', key: 'name' },
-                    { title: 'Балл', dataIndex: 'avg_score', key: 'avg', width: 60, render: (a: number) => a.toFixed(2) },
-                    {
-                      title: '', key: 'move', width: 130,
-                      render: (_: unknown, m) => (
-                        <Select
-                          size="small" style={{ width: 120 }} value={g.id}
-                          options={groupOptions}
-                          onChange={(toGroupId) => { if (toGroupId !== g.id) move.mutate({ userId: m.user_id, toGroupId }); }}
-                        />
-                      ),
-                    },
-                  ]}
-                />
-              </Card>
-            </Col>
-          ))}
-        </Row>
-      )}
-    </>
-  );
-}
-
-// ── Journal tab (FR-AS13.11) ─────────────────────────────────────────────────
-function JournalTab({ pid }: { pid: string }) {
-  const { data: entries = [] } = useQuery({ queryKey: ['group-journal', pid], queryFn: () => listGroupJournal(pid) });
-  if (entries.length === 0) return <Empty description="Журнал пуст" />;
-  return (
-    <Card>
-      <Timeline
-        items={entries.map(e => ({
-          children: (
-            <Space direction="vertical" size={0}>
-              <Text strong>{e.action}</Text>
-              {e.detail && <Text type="secondary" style={{ fontSize: 12 }}>{e.detail}</Text>}
-              <Text type="secondary" style={{ fontSize: 11 }}>{dayjs(e.at).format('DD.MM.YYYY HH:mm')}</Text>
-            </Space>
-          ),
-        }))}
       />
     </Card>
   );
