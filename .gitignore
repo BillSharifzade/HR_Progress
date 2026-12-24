@@ -27,3 +27,6 @@ frontend/vite.config.d.ts
 
 # Approved ЦПС workbooks: one sheet of personal data per employee. Never commit.
 ЦПС/
+
+# Reviewed name overrides for the questionnaire import: personal data. Never commit.
+name-overrides.json

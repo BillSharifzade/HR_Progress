@@ -34,34 +34,35 @@ var outOfScopeDepartments = map[string]bool{
 	"департамент инженерной экспертизы": true,
 }
 
-// reviewedNameOverrides ties a questionnaire spelling to the employee record it
-// belongs to, for cases the matcher deliberately refused and a human then
-// confirmed (2026-08-13).
+// LoadNameOverrides reads the reviewed name overrides: a JSON object that maps
+// a questionnaire spelling to the full name on the employee's record, for
+// people the matcher refused and a human then confirmed. The file holds
+// personal data and is never committed.
 //
-// Each of these scored 0.81–0.89 — under the 0.90 floor — because the form and
-// 1F spell the same person differently: Сурайё/Сурайёи, Начимов/Наджимов,
-// Акмал/Акмалчон, Хайрулло/Хайрулоджон, Ульвия/Бибиулвия. The department
-// corroborates every entry.
-//
-// Added 2026-12-07: «Рустамзод Парвиз Садруло» (0.805) is «Рустамов Парвиз
-// Садрулоевич» — the Tajik and Russian forms of one surname, the same name and
-// patronymic, and the only Парвиз in the company. Here the department does
-// NOT corroborate: the form says «Закуп и Логистика», 1F has him in АХД, whose
-// supply and warehousing section does that work.
-//
-// An explicit list is used rather than lowering the threshold, because the
-// threshold also guards the genuine collisions in this data — "Давлатов
-// Лутфулло" scores 0.850 against "Давлатзода Хайрулло Лутфулло" and is a
-// DIFFERENT person. Loosening the rule would silently import that one too.
-//
-// Keys are NormalizedKey(form name); values are the employee's recorded name.
-var reviewedNameOverrides = map[string]string{
-	"сафозода сурайе рустамчон":     "Сафозода Сурайёи Рустамджон",
-	"начимов нематулло":             "Наджимов Нематулло Сайфуллоевич",
-	"собиров акмал шокирович":       "Собиров Акмалчон Шокирович",
-	"убайдулзода хайрулло абдурахим": "Убайдулзода Хайрулоджон Абдурахим",
-	"зарипова ульвия хуршедовна":    "Зарипова Бибиулвия Хуршедовна",
-	"рустамзод парвиз садруло":     "Рустамов Парвиз Садрулоевич",
+// An explicit list is used rather than a lower FuzzyThreshold, because the
+// threshold also guards genuine collisions: two different people can score as
+// high as one person spelt two ways.
+func LoadNameOverrides(path string) (map[string]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var names map[string]string
+	if err := json.Unmarshal(raw, &names); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	out := make(map[string]string, len(names))
+	for form, employee := range names {
+		key := NormalizedKey(form)
+		if key == "" || strings.TrimSpace(employee) == "" {
+			return nil, fmt.Errorf("%s: empty name in %q: %q", path, form, employee)
+		}
+		if _, dup := out[key]; dup {
+			return nil, fmt.Errorf("%s: %q appears twice", path, form)
+		}
+		out[key] = employee
+	}
+	return out, nil
 }
 
 // resolveOverride finds the employee a reviewed override names. The daily
@@ -339,6 +340,15 @@ type Importer struct {
 	// reviewed holds hand-checked breakdowns of the «Опыт работы» answer by
 	// questionnaire row; a row found here is written from it, not parsed.
 	reviewed map[int]ReviewedRow
+	// nameOverrides maps a normalised questionnaire name to the employee's
+	// recorded name (LoadNameOverrides).
+	nameOverrides map[string]string
+}
+
+// WithNameOverrides ties reviewed questionnaire spellings to employees.
+func (im *Importer) WithNameOverrides(names map[string]string) *Importer {
+	im.nameOverrides = names
+	return im
 }
 
 // WithReviewedExperience writes work experience from a reviewed breakdown
@@ -430,7 +440,7 @@ func (im *Importer) Run(ctx context.Context, f *File, dryRun bool) (*Report, err
 
 		m := MatchName(row.FullName, employees)
 		// A reviewed override wins over the matcher's own verdict.
-		if target, ok := reviewedNameOverrides[NormalizedKey(row.FullName)]; ok {
+		if target, ok := im.nameOverrides[NormalizedKey(row.FullName)]; ok {
 			if id, found := resolveOverride(employees, target); found {
 				m = Match{Status: MatchOverride, UserID: id, Score: 1}
 			}

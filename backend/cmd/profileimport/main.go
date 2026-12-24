@@ -37,6 +37,8 @@ func main() {
 			"re-import work experience only (re-runs the employer parser; leaves people whose experience HR edited)")
 		reviewedFile = flag.String("reviewed", "",
 			"reviewed breakdown of the «Опыт работы» answers (JSON): rows it covers are written from it, not parsed")
+		overridesFile = flag.String("overrides", "",
+			"reviewed name overrides (JSON object: questionnaire name -> employee's recorded name)")
 	)
 	flag.Parse()
 
@@ -77,6 +79,17 @@ func main() {
 			os.Exit(2)
 		}
 		importer = importer.WithOnlyExperience()
+	}
+	if *overridesFile != "" {
+		names, err := profileimport.LoadNameOverrides(*overridesFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "read name overrides:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("name overrides: %d\n", len(names))
+		importer = importer.WithNameOverrides(names)
+	} else {
+		fmt.Fprintln(os.Stderr, "note: no -overrides file, so reviewed spellings are not applied")
 	}
 	if *reviewedFile != "" {
 		rows, err := profileimport.LoadReviewed(*reviewedFile)

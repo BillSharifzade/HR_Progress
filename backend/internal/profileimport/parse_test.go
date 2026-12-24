@@ -1,6 +1,9 @@
 package profileimport
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -312,24 +315,34 @@ func TestParseEmploymentProse(t *testing.T) {
 	}
 }
 
-// The override map is keyed on NormalizedKey(form name). A typo there would
-// silently do nothing, so assert every key is reachable from the exact string
-// the questionnaire actually contains.
-func TestReviewedNameOverridesAreReachable(t *testing.T) {
+// Overrides are keyed on NormalizedKey(form name), so every entry must be
+// reachable from the exact string the questionnaire contains.
+func TestNameOverridesAreReachable(t *testing.T) {
 	formNames := map[string]string{
-		"Сафозода Сурайё Рустамчон":     "Сафозода Сурайёи Рустамджон",
-		"Начимов Нематулло":             "Наджимов Нематулло Сайфуллоевич",
-		"Собиров Акмал Шокирович":       "Собиров Акмалчон Шокирович",
+		"Сафозода Сурайё Рустамчон":      "Сафозода Сурайёи Рустамджон",
+		"Начимов Нематулло":              "Наджимов Нематулло Сайфуллоевич",
+		"Собиров Акмал Шокирович":        "Собиров Акмалчон Шокирович",
 		"Убайдулзода Хайрулло Абдурахим": "Убайдулзода Хайрулоджон Абдурахим",
-		"Зарипова Ульвия Хуршедовна":    "Зарипова Бибиулвия Хуршедовна",
-		"Рустамзод Парвиз Садруло":     "Рустамов Парвиз Садрулоевич",
+		"Зарипова Ульвия Хуршедовна":     "Зарипова Бибиулвия Хуршедовна",
+		"Рустамзод Парвиз Садруло":       "Рустамов Парвиз Садрулоевич",
 	}
-	if len(reviewedNameOverrides) != len(formNames) {
-		t.Fatalf("override map has %d entries, test covers %d",
-			len(reviewedNameOverrides), len(formNames))
+	raw, err := json.Marshal(formNames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "names.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overrides, err := LoadNameOverrides(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(overrides) != len(formNames) {
+		t.Fatalf("loaded %d overrides, want %d", len(overrides), len(formNames))
 	}
 	for formName, wantEmployee := range formNames {
-		got, ok := reviewedNameOverrides[NormalizedKey(formName)]
+		got, ok := overrides[NormalizedKey(formName)]
 		if !ok {
 			t.Errorf("no override reachable for %q (key %q)", formName, NormalizedKey(formName))
 			continue
@@ -339,7 +352,7 @@ func TestReviewedNameOverridesAreReachable(t *testing.T) {
 		}
 	}
 
-	// The override must resolve against a real employee record.
+	// The override must resolve against an employee record.
 	staff := []Employee{emp("Сафозода Сурайёи Рустамджон"), emp("Давлатзода Хайрулло Лутфулло")}
 	if _, ok := FindByFullName(staff, "Сафозода Сурайёи Рустамджон"); !ok {
 		t.Error("FindByFullName failed on an exact employee name")
@@ -350,7 +363,7 @@ func TestReviewedNameOverridesAreReachable(t *testing.T) {
 	respelt := []Employee{emp("Собиров Акмалджон Шокирович"), emp("Убайдулзода Хайруллоджон Абдурахим"),
 		emp("Давлатзода Хайрулло Лутфулло")}
 	for _, form := range []string{"Собиров Акмал Шокирович", "Убайдулзода Хайрулло Абдурахим"} {
-		id, ok := resolveOverride(respelt, reviewedNameOverrides[NormalizedKey(form)])
+		id, ok := resolveOverride(respelt, overrides[NormalizedKey(form)])
 		if !ok {
 			t.Errorf("override for %q lost after 1F respelled the name", form)
 			continue
@@ -367,7 +380,7 @@ func TestReviewedNameOverridesAreReachable(t *testing.T) {
 	}
 
 	// The collision the threshold exists to catch must stay unmatched.
-	if _, ok := reviewedNameOverrides[NormalizedKey("Давлатов Лутфулло")]; ok {
+	if _, ok := overrides[NormalizedKey("Давлатов Лутфулло")]; ok {
 		t.Error("Давлатов Лутфулло must NOT be overridden — different person from Давлатзода")
 	}
 }
