@@ -29,7 +29,6 @@ type User struct {
 	ScopeSectionIDs    []uuid.UUID `json:"scope_section_ids,omitempty"`
 }
 
-
 type LoginRequest struct {
 	Username string `json:"username" validate:"required,min=1,max=100"`
 	Password string `json:"password" validate:"required,min=1,max=200"`
@@ -40,4 +39,3 @@ type LoginResponse struct {
 	ExpiresAt   time.Time `json:"expires_at"`
 	User        User      `json:"user"`
 }
-

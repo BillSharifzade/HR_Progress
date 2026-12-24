@@ -9,18 +9,18 @@ import (
 )
 
 type Config struct {
-	AppEnv           string
-	HTTPAddr         string
-	DatabaseURL      string
-	JWTSecret        []byte
-	AccessTokenTTL   time.Duration
-	RefreshTokenTTL  time.Duration
-	BcryptCost       int
-	LogLevel         string
-	DefaultTimezone  string
+	AppEnv                 string
+	HTTPAddr               string
+	DatabaseURL            string
+	JWTSecret              []byte
+	AccessTokenTTL         time.Duration
+	RefreshTokenTTL        time.Duration
+	BcryptCost             int
+	LogLevel               string
+	DefaultTimezone        string
 	BootstrapAdminUsername string
 	BootstrapAdminPassword string
-	CORSAllowedOrigins string
+	CORSAllowedOrigins     string
 
 	// BasePath is the URL path prefix the app is served under (e.g. "/progress"
 	// when co-hosted on a shared domain). Empty means served at root.
@@ -40,15 +40,15 @@ type Config struct {
 
 func Load() (*Config, error) {
 	c := &Config{
-		AppEnv:           env("APP_ENV", "development"),
-		HTTPAddr:         env("HTTP_ADDR", ":8080"),
-		DatabaseURL:      env("DATABASE_URL", ""),
-		LogLevel:         env("LOG_LEVEL", "info"),
-		DefaultTimezone:  env("DEFAULT_TIMEZONE", "Europe/Moscow"),
+		AppEnv:                 env("APP_ENV", "development"),
+		HTTPAddr:               env("HTTP_ADDR", ":8080"),
+		DatabaseURL:            env("DATABASE_URL", ""),
+		LogLevel:               env("LOG_LEVEL", "info"),
+		DefaultTimezone:        env("DEFAULT_TIMEZONE", "Europe/Moscow"),
 		BootstrapAdminUsername: env("BOOTSTRAP_ADMIN_USERNAME", "admin"),
 		BootstrapAdminPassword: env("BOOTSTRAP_ADMIN_PASSWORD", "admin"),
-		CORSAllowedOrigins: env("CORS_ALLOWED_ORIGINS", "*"),
-		BasePath:           env("BASE_PATH", ""),
+		CORSAllowedOrigins:     env("CORS_ALLOWED_ORIGINS", "*"),
+		BasePath:               env("BASE_PATH", ""),
 	}
 
 	if c.DatabaseURL == "" {

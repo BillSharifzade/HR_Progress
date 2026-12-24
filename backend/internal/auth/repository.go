@@ -5,9 +5,9 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/google/uuid"
 )
 
 var ErrNotFound = errors.New("not found")
@@ -143,4 +143,3 @@ func (r *Repository) RevokeAllRefreshTokensForUser(ctx context.Context, userID u
 		userID)
 	return err
 }
-

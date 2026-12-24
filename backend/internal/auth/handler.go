@@ -17,8 +17,8 @@ import (
 const refreshCookieName = "hr_refresh"
 
 type Handler struct {
-	svc      *Service
-	validate *validator.Validate
+	svc          *Service
+	validate     *validator.Validate
 	cookieSecure bool
 	refreshTTL   time.Duration
 	basePath     string
@@ -26,11 +26,11 @@ type Handler struct {
 
 func NewHandler(svc *Service, refreshTTL time.Duration, cookieSecure bool, basePath string) *Handler {
 	return &Handler{
-		svc: svc,
-		validate: validator.New(validator.WithRequiredStructEnabled()),
+		svc:          svc,
+		validate:     validator.New(validator.WithRequiredStructEnabled()),
 		cookieSecure: cookieSecure,
-		refreshTTL: refreshTTL,
-		basePath: basePath,
+		refreshTTL:   refreshTTL,
+		basePath:     basePath,
 	}
 }
 
