@@ -34,7 +34,8 @@ import { CommentModal } from './CommentModal';
 import { criticalPurple } from '../../theme';
 import { useThemeMode } from '../../theme/ThemeContext';
 import { useAuth } from '../../auth/useAuth';
-import { MarkTag, VOICE_LABEL, VoicesBreakdown, fmtMark } from '../../components/Mark';
+import { MarkTag, VoicesBreakdown } from '../../components/Mark';
+import { VOICE_LABEL, fmtMark } from '../../utils/mark';
 
 const { Text } = Typography;
 
@@ -71,7 +72,7 @@ export function PeriodScoringModal({ period, deptId, onClose }: Props) {
   const qc = useQueryClient();
   const [messageApi, contextHolder] = message.useMessage();
 
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
+  const [pickedEmployeeId, setPickedEmployeeId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Record<string, number | null>>({});
   const [draftText, setDraftText] = useState<Record<string, string>>({});
   const [commentCell, setCommentCell] = useState<{ competencyId: string; role: VoiceRole } | null>(null);
@@ -96,19 +97,22 @@ export function PeriodScoringModal({ period, deptId, onClose }: Props) {
   const employees = useMemo(() => results?.rows.map((r) => r.employee) ?? [], [results]);
   const competencies: PeriodCompetency[] = results?.competencies ?? [];
 
-  useEffect(() => {
-    setSelectedEmployeeId(null);
+  // Another campaign starts clean.
+  const [draftsOf, setDraftsOf] = useState(pid);
+  if (pid !== draftsOf) {
+    setDraftsOf(pid);
+    setPickedEmployeeId(null);
     setDraft({});
     setDraftText({});
-  }, [pid]);
-  useEffect(() => {
-    if (!selectedEmployeeId && employees.length > 0) setSelectedEmployeeId(employees[0].id);
-  }, [employees, selectedEmployeeId]);
+  }
+
+  // The first employee until another is picked.
+  const selectedEmployee = employees.find((e) => e.id === pickedEmployeeId) ?? employees[0] ?? null;
+  const selectedEmployeeId = selectedEmployee?.id ?? null;
   useEffect(() => {
     autoOpened.current = {};
   }, [selectedEmployeeId]);
 
-  const selectedEmployee = employees.find((e) => e.id === selectedEmployeeId) ?? null;
   const cellsOf = useMemo(() => {
     const m = new Map<string, PeriodResultCell>();
     const row = results?.rows.find((r) => r.employee.id === selectedEmployeeId);
@@ -190,12 +194,12 @@ export function PeriodScoringModal({ period, deptId, onClose }: Props) {
         onOk: () => {
           setDraft({});
           setDraftText({});
-          setSelectedEmployeeId(id);
+          setPickedEmployeeId(id);
         },
       });
       return;
     }
-    setSelectedEmployeeId(id);
+    setPickedEmployeeId(id);
   };
 
   const empIdx = selectedEmployeeId ? employees.findIndex((e) => e.id === selectedEmployeeId) : -1;
@@ -470,7 +474,7 @@ export function PeriodScoringModal({ period, deptId, onClose }: Props) {
 
       {commentCell && selectedEmployeeId && (
         <CommentModal
-          open={!!commentCell}
+          key={`${commentCell.competencyId}:${commentCell.role}`}
           onClose={() => setCommentCell(null)}
           isAdmin
           workerId={selectedEmployeeId}

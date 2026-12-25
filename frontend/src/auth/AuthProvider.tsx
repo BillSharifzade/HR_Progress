@@ -1,22 +1,13 @@
-import { createContext, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Spin } from 'antd';
 import { useNavigate } from 'react-router-dom';
 
 import { apiLogin, apiLogout, apiMe, apiRefresh } from '../api/auth';
 import { setAccessToken, setUnauthorizedHandler } from '../api/client';
 import type { User } from '../types';
+import { AuthContext } from './AuthContext';
 import { useThemeMode } from '../theme/ThemeContext';
 import { BRAND_PRIMARY, SPLASH_BG_DARK, SPLASH_BG_LIGHT } from '../theme';
-
-interface AuthContextValue {
-  user: User | null;
-  loading: boolean;
-  login: (username: string, password: string) => Promise<User>;
-  logout: () => Promise<void>;
-  reload: () => Promise<void>;
-}
-
-export const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUserState] = useState<User | null>(null);
@@ -37,7 +28,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       setUser(null);
     }
-  }, []);
+  }, [setUser]);
 
   // On mount: try refresh + me to restore session.
   useEffect(() => {
@@ -57,7 +48,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [setUser]);
 
   // Hook into 401-after-failed-refresh to bounce to /login.
   useEffect(() => {
@@ -66,14 +57,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAccessToken(null);
       navigate('/login', { replace: true });
     });
-  }, [navigate]);
+  }, [navigate, setUser]);
 
   const login = useCallback(async (username: string, password: string) => {
     const r = await apiLogin(username, password);
     setAccessToken(r.access_token);
     setUser(r.user);
     return r.user;
-  }, []);
+  }, [setUser]);
 
   const logout = useCallback(async () => {
     try {
@@ -84,7 +75,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAccessToken(null);
     setUser(null);
     navigate('/login', { replace: true });
-  }, [navigate]);
+  }, [navigate, setUser]);
 
   const value = useMemo(() => ({ user, loading, login, logout, reload }), [user, loading, login, logout, reload]);
 

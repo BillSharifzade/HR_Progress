@@ -2,25 +2,9 @@ import { Space, Tag, Tooltip, Typography } from 'antd';
 import { WarningFilled } from '@ant-design/icons';
 
 import type { VoiceRole } from '../types';
+import { VOICE_LABEL, VOICE_ORDER, fmtMark } from '../utils/mark';
 
 const { Text } = Typography;
-
-const nf = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
-
-/** 7.75 → «7,75», 7 → «7». */
-export function fmtMark(x: number | null | undefined): string {
-  return x == null ? '—' : nf.format(x);
-}
-
-/** The voices of a matrix mark, in the order of the МК columns. */
-export const VOICE_ORDER: VoiceRole[] = ['HEAD', 'DEPT_HEAD', 'HRA', 'DCR_HEAD'];
-
-export const VOICE_LABEL: Record<VoiceRole, string> = {
-  HEAD: 'Рук. отдела',
-  DEPT_HEAD: 'Рук. департамента',
-  HRA: 'Ассессоры (одним голосом)',
-  DCR_HEAD: 'Рук. ДЧР',
-};
 
 /** Tooltip body: how the matrix mark was made. */
 export function VoicesBreakdown({

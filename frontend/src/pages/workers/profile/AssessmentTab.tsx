@@ -7,7 +7,8 @@ import dayjs from 'dayjs';
 
 import { getWorkerResults } from '../../../api/competency';
 import { CampaignStatusLabel, CompetencyKindLabel, type CompetencyKind, type WorkerResult } from '../../../types';
-import { MarkTag, VoicesBreakdown, fmtMark } from '../../../components/Mark';
+import { MarkTag, VoicesBreakdown } from '../../../components/Mark';
+import { fmtMark } from '../../../utils/mark';
 
 const { Text } = Typography;
 

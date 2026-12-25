@@ -7,6 +7,7 @@ import { ArrowLeftOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
 import { formatPeriodRange } from '../../utils/period';
+import { serverMessage } from '../../api/client';
 
 import { PageHeader } from '../../components/PageHeader';
 import { PageSkeleton } from '../../components/PageSkeleton';
@@ -53,7 +54,7 @@ export function CampaignDetailPage() {
   const transition = useMutation({
     mutationFn: (to: CampaignStatus) => transitionPeriod(pid, to),
     onSuccess: () => { msg.success('Статус обновлён'); invalidate(); },
-    onError: (e: any) => msg.error(e?.response?.data?.error?.message ?? 'Ошибка перехода'),
+    onError: (e) => msg.error(serverMessage(e, 'Ошибка перехода')),
   });
 
   if (isLoading || !pw) return <PageSkeleton type="profile" />;

@@ -29,6 +29,15 @@ client.interceptors.request.use((config) => {
   return config;
 });
 
+/** The server's own words about a failed request, or the given text. */
+export function serverMessage(e: unknown, fallback: string): string {
+  return (axios.isAxiosError<{ error?: { message?: string } }>(e) && e.response?.data?.error?.message) || fallback;
+}
+
+export function responseStatus(e: unknown): number | undefined {
+  return axios.isAxiosError(e) ? e.response?.status : undefined;
+}
+
 let refreshing: Promise<string | null> | null = null;
 
 async function refreshAccessToken(): Promise<string | null> {

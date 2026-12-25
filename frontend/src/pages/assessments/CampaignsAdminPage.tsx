@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import dayjs from 'dayjs';
 import { formatPeriodRange } from '../../utils/period';
+import { serverMessage } from '../../api/client';
 
 import { PageHeader } from '../../components/PageHeader';
 import { PageSkeleton } from '../../components/PageSkeleton';
@@ -60,7 +61,7 @@ export function CampaignsAdminPage() {
       qc.invalidateQueries({ queryKey: ['admin-periods'] });
       closeModal();
     },
-    onError: (e: any) => msg.error(e?.response?.data?.error?.message ?? 'Не удалось сохранить кампанию'),
+    onError: (e) => msg.error(serverMessage(e, 'Не удалось сохранить кампанию')),
   });
 
   const deleteMut = useMutation({
@@ -69,7 +70,7 @@ export function CampaignsAdminPage() {
       msg.success('Кампания удалена');
       qc.invalidateQueries({ queryKey: ['admin-periods'] });
     },
-    onError: (e: any) => msg.error(e?.response?.data?.error?.message ?? 'Не удалось удалить кампанию'),
+    onError: (e) => msg.error(serverMessage(e, 'Не удалось удалить кампанию')),
   });
 
   const openCreate = () => {

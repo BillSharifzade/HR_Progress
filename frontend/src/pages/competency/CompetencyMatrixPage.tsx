@@ -1,4 +1,5 @@
-import { useEffect, useState, useCallback, useMemo, type CSSProperties } from 'react';
+import { useEffect, useState, useMemo, type CSSProperties } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Typography,
   Select,
@@ -59,6 +60,7 @@ import {
 } from '../../api/competency';
 import { listSections, createSection, updateSection, deleteSection } from '../../api/workers';
 import type { Section } from '../../types';
+import { serverMessage } from '../../api/client';
 import { useAuth } from '../../auth/useAuth';
 import { PageHeader } from '../../components/PageHeader';
 import { BRAND_PRIMARY } from '../../theme';
@@ -277,6 +279,13 @@ type DeptFormValues = {
 
 type EditCell = { required_min: number | null; is_key: boolean };
 
+interface DepartmentMatrix {
+  requirements: Requirement[];
+  periods: AssessmentPeriod[];
+}
+
+const NO_MATRIX: DepartmentMatrix = { requirements: [], periods: [] };
+
 export function CompetencyMatrixPage() {
   const { user } = useAuth();
   const isAdmin = user?.roles.includes('HR_ADMIN') ?? false;
@@ -285,15 +294,39 @@ export function CompetencyMatrixPage() {
   const [departments, setDepartments] = useState<Department[]>([]);
   const [competencies, setCompetencies] = useState<Competency[]>([]);
   const [grades, setGrades] = useState<Grade[]>([]);
-  const [requirements, setRequirements] = useState<Requirement[]>([]);
-  const [periods, setPeriods] = useState<AssessmentPeriod[]>([]);
-  const [selectedDeptId, setSelectedDeptId] = useState<string | null>(null);
   // ?tab=marks&dept=…&worker=… — deep link from a worker's profile.
   const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState(searchParams.get('tab') ?? 'matrix');
   const highlightWorkerId = searchParams.get('worker');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [catalogFailed, setCatalogFailed] = useState(false);
+
+  // Everyone but the admins starts in the department they answer for.
+  const ownDeptId = isAdmin ? null : user?.scope_department_ids?.[0] ?? user?.department_id ?? null;
+  const [pickedDeptId, setPickedDeptId] = useState(isAdmin ? searchParams.get('dept') : null);
+  const selectedDeptId = pickedDeptId ?? ownDeptId;
+
+  const qc = useQueryClient();
+  const deptKey = ['department-matrix', selectedDeptId];
+  const deptQuery = useQuery({
+    queryKey: deptKey,
+    queryFn: async (): Promise<DepartmentMatrix> => {
+      const [requirements, periods] = await Promise.all([
+        listRequirements(selectedDeptId!),
+        listPeriods(selectedDeptId!),
+      ]);
+      return { requirements, periods };
+    },
+    enabled: !!selectedDeptId,
+    staleTime: 0,
+  });
+  const { requirements, periods } = deptQuery.data ?? NO_MATRIX;
+  const loading = deptQuery.isLoading;
+  const changePeriods = (change: (periods: AssessmentPeriod[]) => AssessmentPeriod[]) =>
+    qc.setQueryData<DepartmentMatrix>(deptKey, (d) => d && { ...d, periods: change(d.periods) });
+
+  const error = catalogFailed
+    ? 'Не удалось загрузить данные'
+    : deptQuery.isError ? 'Не удалось загрузить данные департамента' : null;
 
   // period create modal
   const [createPeriodOpen, setCreatePeriodOpen] = useState(false);
@@ -349,49 +382,12 @@ export function CompetencyMatrixPage() {
         setDepartments(depts);
         setGrades(gs);
       })
-      .catch(() => setError('Не удалось загрузить данные'));
+      .catch(() => setCatalogFailed(true));
   }, []);
-
-  // Non-admins: auto-select their scoped department on mount and lock the selector.
-  const lockedDeptId = !isAdmin
-    ? (user?.scope_department_ids?.[0] ?? user?.department_id ?? null)
-    : null;
-
-  useEffect(() => {
-    if (lockedDeptId && lockedDeptId !== selectedDeptId) {
-      setSelectedDeptId(lockedDeptId);
-      loadDeptData(lockedDeptId);
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lockedDeptId]);
-
-  const loadDeptData = useCallback(async (deptId: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [reqs, ps] = await Promise.all([listRequirements(deptId), listPeriods(deptId)]);
-      setRequirements(reqs);
-      setPeriods(ps);
-    } catch {
-      setError('Не удалось загрузить данные департамента');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    const d = searchParams.get('dept');
-    if (isAdmin && d && !selectedDeptId) {
-      setSelectedDeptId(d);
-      loadDeptData(d);
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin]);
 
   const handleDeptChange = (deptId: string) => {
-    setSelectedDeptId(deptId);
+    setPickedDeptId(deptId);
     setMatrixEditing(false);
-    loadDeptData(deptId);
   };
 
   const reqMap = useMemo(() => buildReqMap(requirements), [requirements]);
@@ -480,7 +476,7 @@ export function CompetencyMatrixPage() {
         // Competencies removed from this dept's matrix are dropped on save.
         .filter(p => !removedComps.has(p.competency_id));
       await upsertRequirements(selectedDeptId, payload);
-      await loadDeptData(selectedDeptId);
+      await qc.invalidateQueries({ queryKey: deptKey });
       setMatrixEditing(false);
       messageApi.success('Требования сохранены');
     } catch {
@@ -802,10 +798,10 @@ export function CompetencyMatrixPage() {
     setDeletingPeriodId(id);
     try {
       await deletePeriod(id);
-      setPeriods(prev => prev.filter(p => p.id !== id));
+      changePeriods(prev => prev.filter(p => p.id !== id));
       messageApi.success('Период оценки удалён');
-    } catch (e: any) {
-      messageApi.error(e?.response?.data?.error?.message ?? 'Не удалось удалить период');
+    } catch (e) {
+      messageApi.error(serverMessage(e, 'Не удалось удалить период'));
     } finally {
       setDeletingPeriodId(null);
     }
@@ -834,7 +830,7 @@ export function CompetencyMatrixPage() {
         role: 'ASSESSOR' as const,
       }));
       await addPeriodParticipants(period.id, participants);
-      setPeriods(prev => [period, ...prev]);
+      changePeriods(prev => [period, ...prev]);
       setCreatePeriodOpen(false);
       periodForm.resetFields();
       messageApi.success('Период оценки создан, ассессоры назначены');

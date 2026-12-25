@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Alert, Button, Card, Empty, Input, InputNumber, List, Space, Spin, Tabs, Tag, Tooltip,
   Typography, message, theme,
@@ -7,6 +7,7 @@ import { ArrowLeftOutlined, SaveOutlined, StarFilled, CommentOutlined } from '@a
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
 import { formatPeriodRange } from '../../utils/period';
+import { serverMessage } from '../../api/client';
 
 import { PageHeader } from '../../components/PageHeader';
 import { PageSkeleton } from '../../components/PageSkeleton';
@@ -66,10 +67,9 @@ export function MyPeriodScoringPage() {
   });
 
   const myRoles = useMemo(() => worklist?.roles ?? [], [worklist]);
-  const [activeRole, setActiveRole] = useState<ParticipantRole | null>(null);
-  useEffect(() => {
-    if (!activeRole && myRoles.length > 0) setActiveRole(myRoles[0]);
-  }, [myRoles, activeRole]);
+  // The first role until another is picked.
+  const [pickedRole, setActiveRole] = useState<ParticipantRole | null>(null);
+  const activeRole = pickedRole ?? myRoles[0] ?? null;
 
   // Whom this role evaluates — decided by the server. Nobody scores themselves.
   const visibleWorkers = useMemo<WorkEmployee[]>(
@@ -83,15 +83,9 @@ export function MyPeriodScoringPage() {
     [visibleWorkers, search],
   );
 
-  const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
-  useEffect(() => {
-    if (filteredWorkers.length > 0 && !filteredWorkers.find(w => w.id === selectedWorkerId)) {
-      setSelectedWorkerId(filteredWorkers[0].id);
-    }
-    if (filteredWorkers.length === 0) setSelectedWorkerId(null);
-  }, [filteredWorkers, selectedWorkerId]);
-
-  const selectedWorker = filteredWorkers.find(w => w.id === selectedWorkerId) ?? null;
+  // The first worker on the list until another is picked.
+  const [pickedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
+  const selectedWorker = filteredWorkers.find(w => w.id === pickedWorkerId) ?? filteredWorkers[0] ?? null;
 
   // The campaign's criteria (or, for a campaign without criteria, its
   // department's matrix competencies), in campaign order.
@@ -183,8 +177,8 @@ export function MyPeriodScoringPage() {
       await refetchScores();
       qc.invalidateQueries({ queryKey: ['assessment-todo'] });
       msg.success(`Сохранено: ${keys.length}`);
-    } catch (e: any) {
-      msg.error(`Не сохранено. ${e?.response?.data?.error?.message ?? 'Неизвестная ошибка'}`);
+    } catch (e) {
+      msg.error(`Не сохранено. ${serverMessage(e, 'Неизвестная ошибка')}`);
     } finally {
       setSaving(false);
     }
@@ -304,7 +298,7 @@ export function MyPeriodScoringPage() {
                       dataSource={filteredWorkers}
                       style={{ maxHeight: '60vh', overflowY: 'auto' }}
                       renderItem={(w) => {
-                        const sel = w.id === selectedWorkerId;
+                        const sel = w.id === selectedWorker?.id;
                         return (
                           <List.Item
                             onClick={() => setSelectedWorkerId(w.id)}
@@ -470,7 +464,7 @@ export function MyPeriodScoringPage() {
 
       {commentComp && selectedWorker && activeRole && (
         <CommentModal
-          open={!!commentComp}
+          key={`${selectedWorker.id}:${commentComp}:${activeRole}`}
           onClose={() => setCommentComp(null)}
           isAdmin={user?.roles.includes('HR_ADMIN') ?? false}
           workerId={selectedWorker.id}

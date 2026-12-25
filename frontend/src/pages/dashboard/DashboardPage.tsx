@@ -5,6 +5,7 @@ import { useAuth } from '../../auth/useAuth';
 import { PageHeader } from '../../components/PageHeader';
 import { PageSkeleton } from '../../components/PageSkeleton';
 import { UserRoleLabel, type UserRole } from '../../types';
+import { responseStatus } from '../../api/client';
 import { getDashboardOverview } from '../../api/dashboard';
 import { DashboardAnalytics } from './DashboardAnalytics';
 
@@ -20,7 +21,7 @@ export function DashboardPage() {
   });
 
   // Analytics are leadership-scoped; everyone else just gets their profile.
-  const forbidden = (error as any)?.response?.status === 403;
+  const forbidden = responseStatus(error) === 403;
 
   if (!user) return null;
 

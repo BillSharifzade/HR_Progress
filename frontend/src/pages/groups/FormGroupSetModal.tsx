@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Alert, Form, Input, InputNumber, Modal, Table, Tag, Typography, message } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { serverMessage } from '../../api/client';
 import { formGroupSet, listGroupCampaigns } from '../../api/learningGroups';
 import type { GroupCampaign, GroupSet } from '../../types';
 import { CampaignStatusColor, CampaignStatusLabel } from '../../types';
@@ -35,9 +36,13 @@ export function FormGroupSetModal({ open, set, onClose, onFormed }: {
     return set ? available.filter((c) => c.set_id === set.id) : available;
   }, [campaigns, picked, set]);
 
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    setPicked(null);
+  }
   useEffect(() => {
     if (!open) return;
-    setPicked(null);
     form.setFieldsValue({ title: set?.title ?? '', group_size: set?.group_size ?? 12 });
     // Only on opening: a refetch of the set must not wipe what is being typed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -53,7 +58,7 @@ export function FormGroupSetModal({ open, set, onClose, onFormed }: {
       qc.invalidateQueries({ queryKey: ['group-set-journal', s.id] });
       onFormed(s);
     },
-    onError: (e: any) => msg.error(e?.response?.data?.error?.message ?? 'Не удалось сформировать группы'),
+    onError: (e) => msg.error(serverMessage(e, 'Не удалось сформировать группы')),
   });
 
   // Campaigns of the set that went back under review: forming now leaves them out.

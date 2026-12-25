@@ -44,11 +44,10 @@ export function StatTile({ title, value, suffix, hint, accent, delay = 0 }: {
 /** Counts a figure up on mount; returns the target immediately when the
  *  reader has asked for reduced motion. */
 function useCountUp(target: number | null, delay: number): string {
-  const [n, setN] = useState(() => (prefersReducedMotion() ? target ?? 0 : 0));
+  const [n, setN] = useState(0);
 
   useEffect(() => {
-    if (target === null) return;
-    if (prefersReducedMotion()) { setN(target); return; }
+    if (target === null || prefersReducedMotion()) return;
     const isFloat = !Number.isInteger(target);
     const duration = 900;
     let raf = 0;
@@ -67,5 +66,6 @@ function useCountUp(target: number | null, delay: number): string {
   }, [target, delay]);
 
   if (target === null) return '—';
-  return Number.isInteger(target) ? String(n) : n.toFixed(2);
+  const shown = prefersReducedMotion() ? target : n;
+  return Number.isInteger(target) ? String(shown) : shown.toFixed(2);
 }

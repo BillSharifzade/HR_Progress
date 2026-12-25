@@ -16,6 +16,7 @@ import { PageSkeleton } from '../../components/PageSkeleton';
 import type { GroupCampaign, GroupJournalEntry, GroupMember, GroupSet, LearningGroup, UngroupedPerson } from '../../types';
 import { CampaignStatusColor, CampaignStatusLabel } from '../../types';
 import { formatPeriodRange } from '../../utils/period';
+import { responseStatus, serverMessage } from '../../api/client';
 import { FormGroupSetModal } from './FormGroupSetModal';
 import { GroupSetStatusTag } from './GroupSetsPage';
 
@@ -24,8 +25,6 @@ const { Text } = Typography;
 const nf = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmt = (x: number | null | undefined) => (x == null ? '—' : nf.format(x));
 const tabular = { fontVariantNumeric: 'tabular-nums' } as const;
-
-const serverMessage = (e: any, fallback: string): string => e?.response?.data?.error?.message ?? fallback;
 
 export function GroupSetPage() {
   const { setId } = useParams<{ setId: string }>();
@@ -71,7 +70,7 @@ export function GroupSetPage() {
   if (isLoading) return <PageSkeleton type="profile" />;
   const back = <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/learning-groups')}>К списку</Button>;
   if (!set) {
-    const missing = (error as any)?.response?.status === 404;
+    const missing = responseStatus(error) === 404;
     return (
       <Result
         status={missing ? '404' : 'error'}
